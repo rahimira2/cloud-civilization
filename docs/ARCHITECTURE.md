@@ -16,6 +16,8 @@ flowchart TD
     CLI --> Publisher
     CLI --> Loop
     CLI --> Memory
+    CLI --> Doctor["doctor.py<br/>toolchain + auth checks"]
+    CLI --> Status["status.py<br/>workspace overview"]
 
     Scout["scout.py<br/>gh search"] -->|candidate repos| Loop
     Loop -->|analyze subprocess| Architect
@@ -38,17 +40,20 @@ flowchart TD
 | Module | Responsibility |
 | :--- | :--- |
 | `civilization/cli.py` | Argparse CLI, common flags (`--workspace`, `--json`, `--verbose`), command dispatch, user-facing error handling |
-| `civilization/common.py` | Root/workspace resolution, atomic JSON I/O, safe relative paths, subprocess runner with timeout, base-branch detection, GitHub URL parsing, logger, JSON emitter, `CivilizationError` |
+| `civilization/common.py` | Root/workspace resolution, atomic JSON I/O, safe relative paths, subprocess runner with timeout, Git hook disabling args, base-branch detection, GitHub URL parsing, logger, JSON emitter, `CivilizationError` |
+| `civilization/sandbox.py` | Credential environment scrubbing, isolated HOME/TMP layout, executable allowlist and shell-operator policy for untrusted commands |
 | `civilization/state.py` | `PipelineStatus` enum and validated state transitions |
 | `civilization/workorder.py` | Work Order schema validation, safe path checks, loading |
 | `civilization/scout.py` | GitHub repository search through `gh search repos` |
 | `civilization/architect.py` | Acquire target (graphify clone or git fallback), optional graph extraction, structural scan, Completion Blueprint |
-| `civilization/builder.py` | Execute a Work Order: branch, write/delete files, verify commands, rollback, commit, patch, report |
-| `civilization/reviewer.py` | Diff parsing, secret/risky-code/hygiene/scope/metadata findings, test command execution, verdict |
-| `civilization/orchestrator.py` | Analyze -> Build -> Review -> human gate, persistent pipeline state, memory sync |
-| `civilization/publisher.py` | Publication gates, fork management, branch push to fork, PR creation, publication report |
+| `civilization/builder.py` | Execute a Work Order: branch, write/delete files, verify commands under env scrub/sandbox, rollback, commit, patch, report |
+| `civilization/reviewer.py` | Diff parsing, secret/risky-code/hygiene/scope/metadata findings, scrubbed/sandboxed test command execution, verdict |
+| `civilization/orchestrator.py` | Analyze -> Build -> Review -> human gate, forwarding sandbox/allowlist options, persistent pipeline state, memory sync |
+| `civilization/publisher.py` | Publication gates, duplicate PR state checks, optional auto-rebase, fork management, force-with-lease branch push to fork, PR creation with draft/labels/reviewers, publication report |
 | `civilization/loop.py` | One Scout -> filter -> Architect sweep (and optional pipeline for targets with a Work Order) |
 | `civilization/memory.py` | Collective memory ledger, per-target artifact sync, lessons, optional graphify global graph mirror |
+| `civilization/doctor.py` | Environment diagnostics: Python, git, gh, gh auth, graphify, workspace, memory, Work Orders |
+| `civilization/status.py` | Collect and print pipeline/build/review/publish status and next actions per target |
 
 ## Pipeline State Machine
 
@@ -116,6 +121,7 @@ All generated state lives under the workspace (default: `<repo>/workspace`, or t
 | `<name>-pipeline.json` | Orchestrator / Publisher | Status, repo URL, base, timestamps, stage history |
 | `<name>-publish-report.json` | Publisher | Upstream, fork, branch, base, PR URL/number, approval and publication time |
 | `<name>-pr-body.md` | Publisher | PR body written when creating a PR (unless an open PR already exists) |
+| `.sandbox/<name>/` | Builder / Reviewer | Isolated `home/`, `tmp/`, `cache/`, and Go cache directories used when `--sandbox` is enabled |
 | `last-sweep.json` | Loop | Last Scout sweep summary and selected targets |
 
 Reports store repository-relative paths via `relpath()` where possible so they remain portable.
@@ -163,28 +169,46 @@ the reference deployment and can be replayed against their targets.
 2. **Declared scope** (`builder.py`): only paths listed in the Work Order are written, deleted
    and staged. New untracked files are removed on rollback; tracked files are restored with
    `git reset --hard HEAD`.
-3. **Fail closed** (`builder.py`): verification failure aborts before commit; if the commit is
+3. **Environment scrubbing** (`sandbox.py`): Builder and Reviewer commands always receive a
+   copy of the environment with credential-like variables removed (GitHub, npm, PyPI, AWS,
+   Azure, OpenAI/Anthropic/Gemini, SSH agent, kubeconfig, and `TOKEN`/`SECRET`/`PASSWORD`/
+   `API_KEY`/`AUTH` token patterns).
+4. **Sandbox mode** (`--sandbox` or Work Order `"sandbox": true`): commands are split on
+   unquoted `&&` and each executable must be in the allowlist (extendable via
+   `--allow-command` / `allowed_commands`). Redirection, pipes, command substitution,
+   background `&`, `;`, and newlines are rejected; sensitive env assignments are refused;
+   `HOME`/`USERPROFILE`, `TMP`/`TEMP`, XDG, npm/pip/Go caches are redirected under
+   `workspace/.sandbox/<repo>/`. This is defense-in-depth, not OS/container isolation.
+5. **Git hook isolation** (`common.hooks_disabled_args`): Builder, Reviewer and Publisher Git
+   commands pass `-c core.hooksPath=<empty dir inside .git>` and `-c core.fsmonitor=false`,
+   preventing untrusted repository hooks or fsmonitor commands from executing.
+6. **Fail closed** (`builder.py`): verification failure aborts before commit; if the commit is
    not produced the report status is `failed` or `failed_verification` and the exit code is `1`.
-4. **Review gate** (`reviewer.py`): critical/high findings block approval. Secrets, sensitive
+7. **Review gate** (`reviewer.py`): critical/high findings block approval. Secrets, sensitive
    files, `eval`/shell injection patterns, disabled TLS verification, and failing test commands
    are treated as blocking.
-5. **Human gate** (`orchestrator.py`): the pipeline stops at `awaiting_human_approval` and has
+8. **Human gate** (`orchestrator.py`): the pipeline stops at `awaiting_human_approval` and has
    no code path that pushes or opens PRs.
-6. **Publication gates** (`publisher.py`): `--approved` is required; pipeline status must be
+9. **Publication gates** (`publisher.py`): `--approved` is required; pipeline status must be
    `awaiting_human_approval`; review must be `APPROVE` with `blocking_count == 0`; the current
-   branch and clean working tree must match; the base branch must exist, be ahead-checked, and
-   not have moved on `origin` since the branch was built; an existing fork must actually be a
-   fork of the target upstream. The Publisher pushes to the `fork` remote, never to `origin`.
+   branch and clean working tree must match. Existing PRs for the same head branch are checked
+   across open/closed/merged states before any fork or push: an open PR is reused, while merged
+   or closed PRs cause a refusal. The base branch must exist, be ahead-checked, and either match
+   `origin` or be rebased with `--auto-rebase` (conflicts abort the rebase and fail closed). An
+   existing fork must actually be a fork of the target upstream. The Publisher pushes with
+   `--force-with-lease` to the `fork` remote (never to `origin`) and can create draft PRs with
+   labels and reviewers.
 
 ## Error Handling and Exit Codes
 
 | Command | Exit codes |
 | :--- | :--- |
-| `scout`, `analyze`, `loop` | `0` on success (Scout failures are logged and return an empty result); `1` on unexpected user-facing error |
-| `build` | `0` for `committed`, `no_changes`, or `dry_run`; `1` for validation/runtime/verification failures |
-| `review` | `0` for `APPROVE`; `2` for `REQUEST_CHANGES`; `1` for fatal errors |
+| `scout`, `analyze`, `loop`, `status` | `0` on success (Scout failures are logged and return an empty result); `1` on unexpected user-facing error |
+| `doctor` | `0` when all required checks pass (warnings/degraded allowed); `1` when a required check fails |
+| `build` | `0` for `committed`, `no_changes`, or `dry_run`; `1` for validation, sandbox policy, runtime, or verification failures |
+| `review` | `0` for `APPROVE`; `2` for `REQUEST_CHANGES`; `1` for fatal errors or sandbox policy rejection |
 | `orchestrate` | `0` only for `awaiting_human_approval`; `1` for any other terminal pipeline status |
-| `publish` | `0` for a published/dry-run/already-published result; `1` when a gate refuses or a command fails |
+| `publish` | `0` for a published/dry-run/already-published result; `1` when a gate refuses, a base advanced without `--auto-rebase`, a duplicate PR exists, or a command fails |
 | `memory` | `0` on success; `1` on error (for example, showing an unknown target) |
 
 With `--json`, structured results are printed to stdout. Log lines go to stderr in JSON mode
@@ -199,5 +223,7 @@ so stdout stays machine-readable. User-facing errors are reported as
   `SENSITIVE_FILE_PATTERNS` in `civilization/reviewer.py`.
 - **New analysis signals**: extend `scan_files()` / `build_blueprint()` in
   `civilization/architect.py`.
+- **Sandbox policy**: extend `DEFAULT_ALLOWED_COMMANDS` / `SENSITIVE_EXACT` /
+  `SENSITIVE_TOKEN_RE` in `civilization/sandbox.py`, or add `allowed_commands` to a Work Order.
 - **Scheduling**: run `python -m civilization loop` from cron, Task Scheduler, or an agent
   automation; use `--workspace` to isolate runs.

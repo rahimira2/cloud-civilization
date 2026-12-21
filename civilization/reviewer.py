@@ -9,6 +9,7 @@ from pathlib import Path
 from .common import (
     CivilizationError,
     Logger,
+    hooks_disabled_args,
     now,
     relpath,
     resolve_base_branch,
@@ -16,6 +17,7 @@ from .common import (
     run_command,
     write_json,
 )
+from .sandbox import sanitize_env, validate_commands
 
 SECRET_PATTERNS = [
     ("critical", "private key material", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")),
@@ -62,8 +64,13 @@ class ReviewerError(CivilizationError):
     """Raised when the review cannot run."""
 
 
-def git(repo_dir, *args: str, timeout: int = 300) -> dict:
-    return run_command(["git", *args], cwd=repo_dir, timeout=timeout)
+def git(repo_dir, *args: str, timeout: int = 300, env: dict | None = None) -> dict:
+    return run_command(
+        ["git", *hooks_disabled_args(repo_dir), *args],
+        cwd=repo_dir,
+        timeout=timeout,
+        env=sanitize_env() if env is None else env,
+    )
 
 
 def parse_added_lines(diff_text: str) -> list[tuple[str, int, str]]:
@@ -122,6 +129,8 @@ def review(
     base: str = "auto",
     test_commands: list[str] | None = None,
     timeout: int = 600,
+    sandbox: bool = False,
+    allowed_commands: list[str] | None = None,
     workspace=None,
     logger: Logger | None = None,
 ) -> tuple[int, dict]:
@@ -142,12 +151,12 @@ def review(
     if base_ref["exit_code"] != 0:
         raise ReviewerError(f"base branch '{resolved_base}' not found")
 
-    diff_result = git(repo_dir, "diff", "--unified=0", f"{resolved_base}..HEAD")
+    diff_result = git(repo_dir, "diff", "--no-ext-diff", "--unified=0", f"{resolved_base}..HEAD")
     if diff_result["exit_code"] != 0:
         raise ReviewerError(f"git diff failed: {diff_result['stderr'].strip()}")
     diff_text = diff_result["stdout"]
 
-    name_status = git(repo_dir, "diff", "--name-status", f"{resolved_base}..HEAD")["stdout"]
+    name_status = git(repo_dir, "diff", "--no-ext-diff", "--name-status", f"{resolved_base}..HEAD")["stdout"]
     changed_files = []
     added_files = []
     for line in name_status.splitlines():
@@ -231,9 +240,14 @@ def review(
         if detected:
             commands = [detected]
 
+    if sandbox:
+        validate_commands(commands, allowed=allowed_commands)
+    sandbox_home = (workspace / ".sandbox" / repo_name) if sandbox else None
+    command_env = sanitize_env(isolate_home=sandbox_home)
+
     test_results: list[dict] = []
     for command in commands:
-        result = run_command(command, cwd=repo_dir, timeout=timeout)
+        result = run_command(command, cwd=repo_dir, timeout=timeout, env=command_env)
         entry = {
             "command": command,
             "ran": True,
@@ -272,6 +286,8 @@ def review(
         "commit_subject": subject,
         "test_result": test_result,
         "test_results": test_results,
+        "sandbox": sandbox,
+        "env_scrubbed": True,
         "findings": findings,
         "blocking_count": len(blocking),
         "verdict": verdict,

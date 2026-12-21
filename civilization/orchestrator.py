@@ -54,6 +54,8 @@ def orchestrate(
     base: str = "auto",
     workorder: str | None = None,
     force_analyze: bool = False,
+    sandbox: bool = False,
+    allowed_commands: list[str] | None = None,
     workspace=None,
     logger: Logger | None = None,
 ) -> tuple[int, dict]:
@@ -174,18 +176,24 @@ def orchestrate(
         )
         return finish(PipelineStatus.BUILD_FAILED)
 
+    effective_sandbox = bool(sandbox or order.get("sandbox", False))
+    allowed_extra = list(order.get("allowed_commands") or []) + list(allowed_commands or [])
+
     logger.info(f"Running Builder with {relpath(workorder_path)} ...")
-    result = _run_stage(
-        [
-            sys.executable,
-            "-m",
-            "civilization",
-            "--workspace",
-            str(workspace),
-            "build",
-            str(workorder_path),
-        ]
-    )
+    build_cmd = [
+        sys.executable,
+        "-m",
+        "civilization",
+        "--workspace",
+        str(workspace),
+        "build",
+        str(workorder_path),
+    ]
+    if effective_sandbox:
+        build_cmd.append("--sandbox")
+    for name in allowed_extra:
+        build_cmd += ["--allow-command", name]
+    result = _run_stage(build_cmd)
     build_report = read_json(workspace / f"{repo_name}-build-report.json") or {}
     build_status = build_report.get("status") if isinstance(build_report, dict) else None
     if result["exit_code"] != 0 or build_status not in ("committed", "no_changes"):
@@ -198,7 +206,7 @@ def orchestrate(
             stdout=result["stdout"],
         )
         return finish(PipelineStatus.BUILD_FAILED)
-    add_stage("build", "ok", build_status=build_status, seconds=result["seconds"])
+    add_stage("build", "ok", build_status=build_status, seconds=result["seconds"], sandbox=effective_sandbox)
 
     # ---------- Stage 3: REVIEW ----------
     logger.info("Running Reviewer ...")
@@ -215,6 +223,10 @@ def orchestrate(
         "--test-timeout",
         str(order.get("command_timeout", 600)),
     ]
+    if effective_sandbox:
+        review_cmd.append("--sandbox")
+    for name in allowed_extra:
+        review_cmd += ["--allow-command", name]
     for command in order.get("commands", []):
         review_cmd += ["--test-command", command]
     result = _run_stage(review_cmd)

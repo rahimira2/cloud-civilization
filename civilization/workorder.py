@@ -132,6 +132,19 @@ def validate_work_order(order, order_dir=None) -> list[str]:
         if field in order and not isinstance(order[field], str):
             errors.append(f"{field} must be a string")
 
+    if "sandbox" in order and not isinstance(order["sandbox"], bool):
+        errors.append("sandbox must be a boolean")
+    if "pr_draft" in order and not isinstance(order["pr_draft"], bool):
+        errors.append("pr_draft must be a boolean")
+
+    for field in ("allowed_commands", "pr_labels", "pr_reviewers"):
+        if field in order:
+            value = order[field]
+            if not isinstance(value, list) or not all(
+                isinstance(item, str) and item.strip() for item in value
+            ):
+                errors.append(f"{field} must be a list of non-empty strings")
+
     return errors
 
 

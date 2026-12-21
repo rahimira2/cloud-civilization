@@ -8,20 +8,27 @@ from pathlib import Path
 from .common import (
     CivilizationError,
     Logger,
+    hooks_disabled_args,
     now,
     relpath,
     resolve_workspace,
     run_command,
     write_json,
 )
+from .sandbox import allowed_command_names, sanitize_env, validate_commands
 from .workorder import load_work_order, safe_target
 
 STEP_OUTPUT_LIMIT = 4000
 
 
-def git(repo_dir, *args: str, timeout: int = 120) -> dict:
-    """Run a git command in *repo_dir* and return the structured result."""
-    return run_command(["git", *args], cwd=repo_dir, timeout=timeout)
+def git(repo_dir, *args: str, timeout: int = 120, env: dict | None = None) -> dict:
+    """Run a git command in *repo_dir* with repository hooks disabled."""
+    return run_command(
+        ["git", *hooks_disabled_args(repo_dir), *args],
+        cwd=repo_dir,
+        timeout=timeout,
+        env=env,
+    )
 
 
 def _compact(result: dict, limit: int = STEP_OUTPUT_LIMIT) -> dict:
@@ -31,14 +38,14 @@ def _compact(result: dict, limit: int = STEP_OUTPUT_LIMIT) -> dict:
     return compact
 
 
-def rollback(repo_dir, written, logger: Logger | None = None) -> bool:
+def rollback(repo_dir, written, logger: Logger | None = None, env: dict | None = None) -> bool:
     """Restore tracked files to HEAD and remove newly created untracked files."""
     repo_dir = Path(repo_dir)
-    reset = git(repo_dir, "reset", "--hard", "HEAD")
+    reset = git(repo_dir, "reset", "--hard", "HEAD", env=env)
     ok = reset["exit_code"] == 0
     root = repo_dir.resolve()
     for rel_path in written:
-        check = git(repo_dir, "ls-files", "--error-unmatch", "--", rel_path)
+        check = git(repo_dir, "ls-files", "--error-unmatch", "--", rel_path, env=env)
         if check["exit_code"] == 0:
             continue
         try:
@@ -62,7 +69,14 @@ def rollback(repo_dir, written, logger: Logger | None = None) -> bool:
     return ok
 
 
-def build(work_order_path, workspace=None, dry_run: bool = False, logger: Logger | None = None) -> tuple[int, dict]:
+def build(
+    work_order_path,
+    workspace=None,
+    dry_run: bool = False,
+    sandbox: bool = False,
+    allowed_commands: list[str] | None = None,
+    logger: Logger | None = None,
+) -> tuple[int, dict]:
     """Execute (or validate, with *dry_run*) a Work Order; return (exit_code, report)."""
     workspace = resolve_workspace(workspace)
     logger = logger or Logger(prefix="BUILDER")
@@ -78,9 +92,14 @@ def build(work_order_path, workspace=None, dry_run: bool = False, logger: Logger
     deletes = order.get("delete", [])
     commands = order.get("commands", [])
     order_dir = work_order_path.resolve().parent
+    effective_sandbox = bool(sandbox or order.get("sandbox", False))
+    allowed_extra = list(order.get("allowed_commands") or []) + list(allowed_commands or [])
 
     if not (repo_dir / ".git").exists():
         raise CivilizationError(f"{relpath(repo_dir)} is not a git repository")
+
+    if effective_sandbox:
+        validate_commands(commands, allowed=allowed_extra)
 
     if dry_run:
         plan = {
@@ -93,12 +112,25 @@ def build(work_order_path, workspace=None, dry_run: bool = False, logger: Logger
             "delete": list(deletes),
             "commands": list(commands),
             "commit_message": order["commit_message"],
+            "sandbox": effective_sandbox,
+            "env_scrubbed": True,
         }
+        if effective_sandbox:
+            plan["allowed_commands"] = sorted(allowed_command_names(allowed_extra))
         logger.info("DRY RUN: Work Order is valid; no changes were made.")
         logger.info(
             f"Branch: {branch} | files: {len(files)} | deletions: {len(deletes)} | commands: {len(commands)}"
         )
+        if effective_sandbox:
+            logger.info("Sandbox: enabled (allowlist + environment scrubbing + isolated home/tmp)")
         return 0, plan
+
+    sandbox_home = (workspace / ".sandbox" / repo_name) if effective_sandbox else None
+    command_env = sanitize_env(isolate_home=sandbox_home)
+    git_env = sanitize_env(isolate_home=sandbox_home)
+
+    def run_git(*args: str, timeout: int = 120) -> dict:
+        return git(repo_dir, *args, timeout=timeout, env=git_env)
 
     report = {
         "work_order": relpath(work_order_path),
@@ -107,6 +139,8 @@ def build(work_order_path, workspace=None, dry_run: bool = False, logger: Logger
         "branch": branch,
         "started_at": now(),
         "status": "failed",
+        "sandbox": effective_sandbox,
+        "env_scrubbed": True,
         "steps": [],
         "files_written": [],
         "files_removed": [],
@@ -129,13 +163,13 @@ def build(work_order_path, workspace=None, dry_run: bool = False, logger: Logger
         return ok
 
     # 1) Branch
-    current = git(repo_dir, "branch", "--show-current")
+    current = run_git("branch", "--show-current")
     if current["stdout"].strip() == branch:
         logger.info(f"Already on branch {branch}")
     else:
-        exists = git(repo_dir, "rev-parse", "--verify", f"refs/heads/{branch}")
+        exists = run_git("rev-parse", "--verify", f"refs/heads/{branch}")
         checkout_args = ("checkout", branch) if exists["exit_code"] == 0 else ("checkout", "-b", branch)
-        checkout = git(repo_dir, *checkout_args)
+        checkout = run_git(*checkout_args)
         if not step("checkout branch", checkout):
             report["status"] = "failed"
             save_report()
@@ -161,7 +195,7 @@ def build(work_order_path, workspace=None, dry_run: bool = False, logger: Logger
         report["status"] = "failed"
         report["error"] = str(exc)
         report["files_written"] = written
-        report["rolled_back"] = rollback(repo_dir, written, logger)
+        report["rolled_back"] = rollback(repo_dir, written, logger, env=git_env)
         save_report()
         return 1, report
 
@@ -173,10 +207,10 @@ def build(work_order_path, workspace=None, dry_run: bool = False, logger: Logger
         target = safe_target(repo_dir, rel_path)
         if not target.exists():
             continue
-        rm = git(repo_dir, "rm", "-r", "--quiet", "--", rel_path)
+        rm = run_git("rm", "-r", "--quiet", "--", rel_path)
         if not step(f"git rm {rel_path}", rm):
             report["status"] = "failed"
-            report["rolled_back"] = rollback(repo_dir, written, logger)
+            report["rolled_back"] = rollback(repo_dir, written, logger, env=git_env)
             save_report()
             return 1, report
         removed.append(rel_path)
@@ -187,28 +221,28 @@ def build(work_order_path, workspace=None, dry_run: bool = False, logger: Logger
     all_passed = True
     timeout = order.get("command_timeout", 600)
     for cmd in commands:
-        result = run_command(cmd, cwd=repo_dir, timeout=timeout)
+        result = run_command(cmd, cwd=repo_dir, timeout=timeout, env=command_env)
         if not step(f"run: {cmd}", result):
             all_passed = False
             break
 
     if not all_passed:
         report["status"] = "failed_verification"
-        report["rolled_back"] = rollback(repo_dir, written, logger)
+        report["rolled_back"] = rollback(repo_dir, written, logger, env=git_env)
         save_report()
         logger.info("Verification failed. No commit was made.")
         return 1, report
 
     # 4) Commit only the declared files
     if written:
-        add = git(repo_dir, "add", "--", *written)
+        add = run_git("add", "--", *written)
         if not step("git add", add):
             report["status"] = "failed"
-            report["rolled_back"] = rollback(repo_dir, written, logger)
+            report["rolled_back"] = rollback(repo_dir, written, logger, env=git_env)
             save_report()
             return 1, report
 
-    diff_check = git(repo_dir, "diff", "--cached", "--quiet")
+    diff_check = run_git("diff", "--cached", "--quiet")
     patch_path = workspace / f"{repo_name}-{branch.replace('/', '-')}.patch"
     if diff_check["exit_code"] == 0:
         report["status"] = "no_changes"
@@ -218,8 +252,7 @@ def build(work_order_path, workspace=None, dry_run: bool = False, logger: Logger
         logger.info("Nothing changed. Nothing to commit.")
         return 0, report
 
-    commit = git(
-        repo_dir,
+    commit = run_git(
         "-c",
         "user.name=Cloud Civilization",
         "-c",
@@ -230,19 +263,19 @@ def build(work_order_path, workspace=None, dry_run: bool = False, logger: Logger
     )
     if not step("git commit", commit):
         report["status"] = "failed"
-        report["rolled_back"] = rollback(repo_dir, written, logger)
+        report["rolled_back"] = rollback(repo_dir, written, logger, env=git_env)
         save_report()
         return 1, report
 
     # 5) Emit the full patch (never truncate patch output)
-    patch = git(repo_dir, "format-patch", "-1", "--stdout")
+    patch = run_git("format-patch", "-1", "--stdout")
     if patch["exit_code"] == 0:
         patch_path.parent.mkdir(parents=True, exist_ok=True)
         patch_path.write_text(patch["stdout"], encoding="utf-8", newline="\n")
         report["patch"] = relpath(patch_path)
 
     report["status"] = "committed"
-    report["commit"] = git(repo_dir, "rev-parse", "--short", "HEAD")["stdout"].strip()
+    report["commit"] = run_git("rev-parse", "--short", "HEAD")["stdout"].strip()
     save_report()
     logger.info(f"DONE: branch '{branch}' committed ({report['commit']}).")
     if report.get("patch"):

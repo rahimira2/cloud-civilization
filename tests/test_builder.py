@@ -10,6 +10,7 @@ from conftest import run_git
 
 from civilization import builder
 from civilization.common import CivilizationError, Logger
+from civilization.sandbox import SandboxError
 from civilization.workorder import WorkOrderError
 
 
@@ -152,3 +153,96 @@ def test_build_rejects_invalid_workorder_and_missing_repo(tmp_path, workspace):
     workorder = make_workorder(tmp_path, repo_name="missing")
     with pytest.raises(CivilizationError):
         builder.build(workorder, workspace=workspace, logger=Logger(stream=io.StringIO()))
+
+
+def test_build_scrubs_sensitive_environment(tmp_path, make_repo, workspace, monkeypatch):
+    make_target(workspace, make_repo)
+    monkeypatch.setenv("GITHUB_TOKEN", "secret-token")
+    command = (
+        f'"{sys.executable}" -c "import os,sys; '
+        "sys.exit(1 if os.environ.get('GITHUB_TOKEN') else 0)\""
+    )
+    workorder = make_workorder(tmp_path, commands=[command])
+    code, report = builder.build(
+        workorder,
+        workspace=workspace,
+        logger=Logger(prefix="BUILDER", stream=io.StringIO()),
+    )
+    assert code == 0
+    assert report["status"] == "committed"
+    assert report["env_scrubbed"] is True
+    assert report["sandbox"] is False
+
+
+def test_build_sandbox_rejects_disallowed_command_before_changes(tmp_path, make_repo, workspace):
+    target = make_target(workspace, make_repo)
+    workorder = make_workorder(tmp_path, commands=["curl --version"])
+    with pytest.raises(SandboxError):
+        builder.build(
+            workorder,
+            workspace=workspace,
+            sandbox=True,
+            logger=Logger(prefix="BUILDER", stream=io.StringIO()),
+        )
+    assert run_git(target, "branch", "--show-current").stdout.strip() == "main"
+    assert "hello" in (target / "src" / "app.py").read_text(encoding="utf-8")
+    assert not (workspace / "target-build-report.json").exists()
+
+
+def test_build_sandbox_isolates_home_and_tmp(tmp_path, make_repo, workspace):
+    make_target(workspace, make_repo, name="sandbox-target")
+    code = (
+        "import os,sys; "
+        "home=os.environ.get('HOME','') or os.environ.get('USERPROFILE',''); "
+        "sys.exit(0 if '.sandbox' in home else 1)"
+    )
+    workorder = make_workorder(
+        tmp_path,
+        repo_name="sandbox-target",
+        branch="civilization/sandbox",
+        commands=[f'"{sys.executable}" -c "{code}"'],
+        sandbox=True,
+    )
+    result, report = builder.build(
+        workorder,
+        workspace=workspace,
+        logger=Logger(prefix="BUILDER", stream=io.StringIO()),
+    )
+    assert result == 0
+    assert report["status"] == "committed"
+    assert report["sandbox"] is True
+    assert (workspace / ".sandbox" / "sandbox-target" / "home").is_dir()
+
+
+def test_build_disables_target_git_hooks(tmp_path, make_repo, workspace):
+    target = make_target(workspace, make_repo)
+    hooks = target / ".git" / "hooks"
+    hooks.mkdir(parents=True, exist_ok=True)
+    hook = hooks / "pre-commit"
+    hook.write_text("#!/bin/sh\nprintf 'ran' > hook-ran.txt\nexit 1\n", encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+    workorder = make_workorder(tmp_path)
+    code, report = builder.build(
+        workorder,
+        workspace=workspace,
+        logger=Logger(prefix="BUILDER", stream=io.StringIO()),
+    )
+    assert code == 0
+    assert report["status"] == "committed"
+    assert not (target / "hook-ran.txt").exists()
+
+
+def test_build_dry_run_reports_sandbox_plan(tmp_path, make_repo, workspace):
+    make_target(workspace, make_repo)
+    workorder = make_workorder(tmp_path, sandbox=True)
+    code, plan = builder.build(
+        workorder,
+        workspace=workspace,
+        dry_run=True,
+        logger=Logger(prefix="BUILDER", stream=io.StringIO()),
+    )
+    assert code == 0
+    assert plan["status"] == "dry_run"
+    assert plan["sandbox"] is True
+    assert plan["env_scrubbed"] is True
+    assert "python" in plan["allowed_commands"]

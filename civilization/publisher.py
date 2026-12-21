@@ -11,6 +11,7 @@ from .common import (
     ROOT,
     CivilizationError,
     Logger,
+    hooks_disabled_args,
     now,
     parse_github_repo,
     read_json,
@@ -70,12 +71,62 @@ def build_pr_body(workorder: dict, review: dict, repo_name: str) -> str:
     )
 
 
+def _merge_unique(*groups) -> list[str]:
+    seen: set[str] = set()
+    merged: list[str] = []
+    for group in groups:
+        for item in group or []:
+            value = str(item).strip()
+            if value and value not in seen:
+                seen.add(value)
+                merged.append(value)
+    return merged
+
+
+def _list_prs(upstream: str, head: str) -> list[dict]:
+    code, out, err = _run(
+        [
+            "gh",
+            "pr",
+            "list",
+            "--repo",
+            upstream,
+            "--head",
+            head,
+            "--state",
+            "all",
+            "--json",
+            "url,number,title,state,mergedAt",
+        ]
+    )
+    if code != 0:
+        raise PublisherError(
+            f"could not list existing pull requests for {head}: {err.strip() or out.strip()}"
+        )
+    try:
+        data = json.loads(out or "[]")
+    except json.JSONDecodeError as exc:
+        raise PublisherError(f"could not parse gh pr list output for {head}") from exc
+    if not isinstance(data, list):
+        raise PublisherError(f"unexpected gh pr list output for {head}")
+    return data
+
+
 def wait_for_fork(
-    repo_dir, branch: str, logger: Logger | None = None, attempts: int = 6, delay: int = 4
+    repo_dir,
+    branch: str,
+    logger: Logger | None = None,
+    attempts: int = 6,
+    delay: int = 4,
+    force_with_lease: bool = True,
 ) -> tuple[bool, str, str]:
     last = ("", "")
+    push_cmd = ["git", *hooks_disabled_args(repo_dir), "push"]
+    if force_with_lease:
+        push_cmd.append("--force-with-lease")
+    push_cmd += ["-u", "fork", branch]
     for attempt in range(1, attempts + 1):
-        code, out, err = _run(["git", "push", "-u", "fork", branch], cwd=repo_dir, timeout=300)
+        code, out, err = _run(push_cmd, cwd=repo_dir, timeout=300)
         if code == 0:
             return True, out, err
         last = (out, err)
@@ -94,6 +145,10 @@ def publish(
     base: str = "auto",
     fork_name: str | None = None,
     dry_run: bool = False,
+    draft: bool = False,
+    labels: list[str] | None = None,
+    reviewers: list[str] | None = None,
+    auto_rebase: bool = False,
     workspace=None,
     logger: Logger | None = None,
 ) -> tuple[int, dict]:
@@ -177,10 +232,38 @@ def publish(
         raise PublisherError(f"git fetch origin {resolved_base} failed: {fetch_err.strip()}")
     code, local_base, _ = _run(["git", "rev-parse", resolved_base], cwd=repo_dir)
     code2, remote_base, _ = _run(["git", "rev-parse", f"origin/{resolved_base}"], cwd=repo_dir)
+    rebased = False
     if code == 0 and code2 == 0 and local_base.strip() != remote_base.strip():
-        raise PublisherError(
-            f"upstream '{resolved_base}' advanced since the branch was built; re-run the pipeline"
+        local_sha = local_base.strip()[:7]
+        remote_sha = remote_base.strip()[:7]
+        if not auto_rebase:
+            raise PublisherError(
+                f"upstream '{resolved_base}' advanced since the branch was built "
+                f"(local {local_sha}, remote {remote_sha}); rebase onto origin/{resolved_base} "
+                "and re-run review, or pass --auto-rebase"
+            )
+        logger.info(
+            f"upstream '{resolved_base}' advanced (local {local_sha}, remote {remote_sha}); "
+            f"rebasing '{branch}' onto origin/{resolved_base} ..."
         )
+        rebase = _run(
+            ["git", *hooks_disabled_args(repo_dir), "rebase", f"origin/{resolved_base}"],
+            cwd=repo_dir,
+            timeout=300,
+        )
+        if rebase[0] != 0:
+            _run(
+                ["git", *hooks_disabled_args(repo_dir), "rebase", "--abort"],
+                cwd=repo_dir,
+                timeout=120,
+            )
+            detail = (rebase[2] or rebase[1]).strip()
+            raise PublisherError(
+                f"automatic rebase onto origin/{resolved_base} failed: {detail}; "
+                "resolve the conflicts manually and re-run review"
+            )
+        rebased = True
+        logger.info("rebase succeeded; note that the existing review report predates the rebase")
 
     # --- Fork identity ------------------------------------------------------
     code, fork_owner, err = _run(["gh", "api", "user", "--jq", ".login"])
@@ -193,6 +276,42 @@ def publish(
     fork_full = f"{fork_owner}/{fork_name_value}"
     fork_url = f"https://github.com/{fork_full}.git"
 
+    # --- Existing PR check (open / closed / merged) -------------------------
+    existing_prs = _list_prs(upstream, f"{fork_owner}:{branch}")
+    open_pr = next(
+        (pr for pr in existing_prs if str(pr.get("state", "")).upper() == "OPEN"),
+        None,
+    )
+    merged_pr = next(
+        (
+            pr
+            for pr in existing_prs
+            if str(pr.get("state", "")).upper() == "MERGED" or pr.get("mergedAt")
+        ),
+        None,
+    )
+    closed_pr = next(
+        (
+            pr
+            for pr in existing_prs
+            if str(pr.get("state", "")).upper() == "CLOSED" and pr is not merged_pr
+        ),
+        None,
+    )
+    if merged_pr:
+        raise PublisherError(
+            f"a merged PR already exists for {fork_owner}:{branch}: {merged_pr.get('url')}"
+        )
+    if closed_pr and not open_pr:
+        raise PublisherError(
+            f"a closed PR already exists for {fork_owner}:{branch}: {closed_pr.get('url')}; "
+            "refusing to open a duplicate"
+        )
+
+    draft_pr = bool(draft or workorder.get("pr_draft", False))
+    merged_labels = _merge_unique(workorder.get("pr_labels"), labels)
+    merged_reviewers = _merge_unique(workorder.get("pr_reviewers"), reviewers)
+
     # --- Plan summary -------------------------------------------------------
     title = workorder.get("pr_title") or workorder.get("commit_message", "").splitlines()[0]
     body = build_pr_body(workorder, review, repo_name)
@@ -202,6 +321,14 @@ def publish(
     logger.info(f"Branch  : {branch} -> {resolved_base}")
     logger.info(f"Fork    : {fork_full}")
     logger.info(f"Title   : {title}")
+    if draft_pr:
+        logger.info("Draft   : yes")
+    if merged_labels:
+        logger.info(f"Labels  : {', '.join(merged_labels)}")
+    if merged_reviewers:
+        logger.info(f"Reviewers: {', '.join(merged_reviewers)}")
+    if open_pr:
+        logger.info(f"Existing open PR: {open_pr.get('url')}")
 
     plan = {
         "status": "dry_run",
@@ -211,7 +338,13 @@ def publish(
         "branch": branch,
         "base": resolved_base,
         "title": title,
-        "pr_url": None,
+        "pr_url": open_pr.get("url") if open_pr else None,
+        "existing_pr": open_pr.get("url") if open_pr else None,
+        "draft": draft_pr,
+        "labels": merged_labels,
+        "reviewers": merged_reviewers,
+        "rebased": rebased,
+        "auto_rebase": auto_rebase,
     }
     if dry_run:
         logger.info("DRY RUN: validation passed; nothing pushed or created.")
@@ -271,53 +404,40 @@ def publish(
     # --- Create PR (or reuse an existing open one) -------------------------
     pr_url = None
     pr_number = None
-    code, out, _ = _run(
-        [
-            "gh",
-            "pr",
-            "list",
-            "--repo",
-            upstream,
-            "--head",
-            f"{fork_owner}:{branch}",
-            "--state",
-            "open",
-            "--json",
-            "url,number,title",
-        ]
-    )
-    if code == 0 and out.strip():
-        try:
-            existing_prs = json.loads(out)
-            if existing_prs:
-                pr_url = existing_prs[0].get("url")
-                pr_number = existing_prs[0].get("number")
-                logger.info(f"open PR already exists: {pr_url}")
-        except json.JSONDecodeError:
-            pass
-
-    if not pr_url:
+    if open_pr:
+        pr_url = open_pr.get("url")
+        pr_number = open_pr.get("number")
+        logger.info(f"open PR already exists: {pr_url}")
+        if draft_pr or merged_labels or merged_reviewers:
+            logger.info(
+                "Draft/label/reviewer options apply only when creating a new PR; "
+                "leaving the existing PR unchanged"
+            )
+    else:
         body_path.parent.mkdir(parents=True, exist_ok=True)
         body_path.write_text(body, encoding="utf-8", newline="\n")
-        code, out, err = _run(
-            [
-                "gh",
-                "pr",
-                "create",
-                "--repo",
-                upstream,
-                "--base",
-                resolved_base,
-                "--head",
-                f"{fork_owner}:{branch}",
-                "--title",
-                title,
-                "--body-file",
-                str(body_path),
-            ],
-            cwd=repo_dir,
-            timeout=180,
-        )
+        create_cmd = [
+            "gh",
+            "pr",
+            "create",
+            "--repo",
+            upstream,
+            "--base",
+            resolved_base,
+            "--head",
+            f"{fork_owner}:{branch}",
+            "--title",
+            title,
+            "--body-file",
+            str(body_path),
+        ]
+        if draft_pr:
+            create_cmd.append("--draft")
+        for label in merged_labels:
+            create_cmd += ["--label", label]
+        for reviewer in merged_reviewers:
+            create_cmd += ["--reviewer", reviewer]
+        code, out, err = _run(create_cmd, cwd=repo_dir, timeout=180)
         if code != 0:
             raise PublisherError(f"failed to create PR: {err.strip() or out.strip()}")
         match = re.search(r"https://github\.com/[^\s]+/pull/\d+", out)
@@ -336,6 +456,11 @@ def publish(
         "title": title,
         "pr_url": pr_url,
         "pr_number": pr_number,
+        "draft": draft_pr,
+        "labels": merged_labels,
+        "reviewers": merged_reviewers,
+        "rebased": rebased,
+        "force_with_lease": True,
         "human_approved": True,
         "published_at": now(),
     }

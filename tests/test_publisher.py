@@ -38,7 +38,15 @@ def test_build_pr_body_explicit_and_generated():
     assert "not run" in skipped
 
 
-def make_publish_setup(tmp_path, make_repo, monkeypatch, *, pipeline_status="awaiting_human_approval", verdict="APPROVE"):
+def make_publish_setup(
+    tmp_path,
+    make_repo,
+    monkeypatch,
+    *,
+    pipeline_status="awaiting_human_approval",
+    verdict="APPROVE",
+    workorder_extra=None,
+):
     workspace = tmp_path / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
     source = make_repo(name="tmp-source")
@@ -63,6 +71,7 @@ def make_publish_setup(tmp_path, make_repo, monkeypatch, *, pipeline_status="awa
         "commit_message": "Update greeting",
         "files": [{"path": "src/app.py", "content": "def greet():\n    return 'hi'\n"}],
     }
+    workorder.update(workorder_extra or {})
     (workorders / "target" / "workorder.json").write_text(json.dumps(workorder), encoding="utf-8")
     monkeypatch.setattr(publisher, "WORKORDERS", workorders)
 
@@ -137,6 +146,8 @@ def test_publish_dry_run_resolves_base_and_fork(tmp_path, make_repo, monkeypatch
     def fake_run(cmd, cwd=None, timeout=300):
         if cmd[:3] == ["gh", "api", "user"]:
             return 0, "tester\n", ""
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, "[]\n", ""
         if cmd and cmd[0] == "gh":
             raise AssertionError(f"unexpected gh command in dry run: {cmd}")
         return real_run(cmd, cwd=cwd, timeout=timeout)
@@ -160,4 +171,245 @@ def test_publish_dry_run_resolves_base_and_fork(tmp_path, make_repo, monkeypatch
     assert plan["fork"] == "tester/target-fork"
     assert plan["base"] == "main"
     assert plan["branch"] == "civilization/test"
+    assert plan["existing_pr"] is None
     assert not (workspace / "target-publish-report.json").exists()
+
+
+def test_publish_dry_run_reuses_open_pr_and_merges_metadata(tmp_path, make_repo, monkeypatch):
+    workspace = make_publish_setup(
+        tmp_path,
+        make_repo,
+        monkeypatch,
+        workorder_extra={
+            "pr_draft": True,
+            "pr_labels": ["bug"],
+            "pr_reviewers": ["maintainer"],
+        },
+    )
+    real_run = publisher._run
+    open_pr = {
+        "url": "https://github.com/upstream/target/pull/7",
+        "number": 7,
+        "title": "Existing PR",
+        "state": "OPEN",
+        "mergedAt": None,
+    }
+
+    def fake_run(cmd, cwd=None, timeout=300):
+        if cmd[:3] == ["gh", "api", "user"]:
+            return 0, "tester\n", ""
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, json.dumps([open_pr]), ""
+        if cmd and cmd[0] == "gh":
+            raise AssertionError(f"unexpected gh command in dry run: {cmd}")
+        return real_run(cmd, cwd=cwd, timeout=timeout)
+
+    monkeypatch.setattr(publisher, "_run", fake_run)
+    try:
+        code, plan = publisher.publish(
+            "target",
+            approved=True,
+            dry_run=True,
+            labels=["cli-label"],
+            reviewers=["second"],
+            workspace=workspace,
+            logger=Logger(prefix="PUBLISHER", stream=io.StringIO()),
+        )
+    finally:
+        monkeypatch.setattr(publisher, "_run", real_run)
+
+    assert code == 0
+    assert plan["existing_pr"] == open_pr["url"]
+    assert plan["pr_url"] == open_pr["url"]
+    assert plan["draft"] is True
+    assert plan["labels"] == ["bug", "cli-label"]
+    assert plan["reviewers"] == ["maintainer", "second"]
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [("MERGED", "merged PR"), ("CLOSED", "closed PR")],
+)
+def test_publish_refuses_existing_merged_or_closed_pr(tmp_path, make_repo, monkeypatch, state, expected):
+    workspace = make_publish_setup(tmp_path, make_repo, monkeypatch)
+    real_run = publisher._run
+    existing = {
+        "url": "https://github.com/upstream/target/pull/3",
+        "number": 3,
+        "title": "Existing PR",
+        "state": state,
+        "mergedAt": "2026-01-01T00:00:00Z" if state == "MERGED" else None,
+    }
+
+    def fake_run(cmd, cwd=None, timeout=300):
+        if cmd[:3] == ["gh", "api", "user"]:
+            return 0, "tester\n", ""
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, json.dumps([existing]), ""
+        if cmd and cmd[0] == "gh":
+            raise AssertionError(f"unexpected gh command: {cmd}")
+        return real_run(cmd, cwd=cwd, timeout=timeout)
+
+    monkeypatch.setattr(publisher, "_run", fake_run)
+    try:
+        with pytest.raises(publisher.PublisherError) as excinfo:
+            publisher.publish(
+                "target",
+                approved=True,
+                dry_run=True,
+                workspace=workspace,
+                logger=Logger(prefix="PUBLISHER", stream=io.StringIO()),
+            )
+    finally:
+        monkeypatch.setattr(publisher, "_run", real_run)
+
+    assert expected in str(excinfo.value)
+    assert existing["url"] in str(excinfo.value)
+
+
+def test_wait_for_fork_uses_force_with_lease_and_disables_hooks(tmp_path, make_repo, monkeypatch):
+    repo = make_repo()
+    calls = []
+
+    def fake_run(cmd, cwd=None, timeout=300):
+        calls.append(cmd)
+        return 0, "pushed\n", ""
+
+    monkeypatch.setattr(publisher, "_run", fake_run)
+    ok, out, err = publisher.wait_for_fork(
+        repo,
+        "civilization/test",
+        logger=Logger(prefix="PUBLISHER", stream=io.StringIO()),
+        attempts=1,
+        delay=0,
+    )
+    assert ok is True
+    assert out == "pushed\n"
+    command = calls[0]
+    assert "push" in command
+    assert "--force-with-lease" in command
+    assert "-u" in command
+    assert any(str(part).startswith("core.hooksPath=") for part in command)
+
+
+def advance_origin_base(tmp_path):
+    bare = tmp_path / "origin.git"
+    advance = tmp_path / "advance"
+    run_git(tmp_path, "clone", str(bare), str(advance))
+    run_git(advance, "config", "user.email", "test@example.com")
+    run_git(advance, "config", "user.name", "Test User")
+    (advance / "README.md").write_text("# Test Repo\n\nadvanced\n", encoding="utf-8")
+    run_git(advance, "add", "README.md")
+    run_git(advance, "commit", "-m", "advance base")
+    run_git(advance, "push", "origin", "main")
+
+
+def test_publish_refuses_or_rebases_when_base_advanced(tmp_path, make_repo, monkeypatch):
+    workspace = make_publish_setup(tmp_path, make_repo, monkeypatch)
+    target = workspace / "target"
+    advance_origin_base(tmp_path)
+    real_run = publisher._run
+
+    def fake_run(cmd, cwd=None, timeout=300):
+        if cmd[:3] == ["gh", "api", "user"]:
+            return 0, "tester\n", ""
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, "[]\n", ""
+        if cmd and cmd[0] == "gh":
+            raise AssertionError(f"unexpected gh command: {cmd}")
+        return real_run(cmd, cwd=cwd, timeout=timeout)
+
+    monkeypatch.setattr(publisher, "_run", fake_run)
+    try:
+        with pytest.raises(publisher.PublisherError) as excinfo:
+            publisher.publish(
+                "target",
+                approved=True,
+                dry_run=True,
+                workspace=workspace,
+                logger=Logger(prefix="PUBLISHER", stream=io.StringIO()),
+            )
+        assert "advanced" in str(excinfo.value)
+        assert "--auto-rebase" in str(excinfo.value)
+
+        code, plan = publisher.publish(
+            "target",
+            approved=True,
+            dry_run=True,
+            auto_rebase=True,
+            workspace=workspace,
+            logger=Logger(prefix="PUBLISHER", stream=io.StringIO()),
+        )
+    finally:
+        monkeypatch.setattr(publisher, "_run", real_run)
+
+    assert code == 0
+    assert plan["rebased"] is True
+    assert run_git(target, "merge-base", "--is-ancestor", "origin/main", "HEAD", check=False).returncode == 0
+
+
+def test_publish_creates_draft_pr_with_labels_and_reviewers(tmp_path, make_repo, monkeypatch):
+    workspace = make_publish_setup(
+        tmp_path,
+        make_repo,
+        monkeypatch,
+        workorder_extra={
+            "pr_draft": True,
+            "pr_labels": ["bug", "automated"],
+            "pr_reviewers": ["maintainer"],
+        },
+    )
+    real_run = publisher._run
+    created = {}
+
+    def fake_run(cmd, cwd=None, timeout=300):
+        if cmd[:3] == ["gh", "api", "user"]:
+            return 0, "tester\n", ""
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, "[]\n", ""
+        if cmd[:3] == ["gh", "repo", "view"]:
+            return 0, json.dumps(
+                {
+                    "nameWithOwner": "tester/target-fork",
+                    "isFork": True,
+                    "parent": {"nameWithOwner": "upstream/target"},
+                }
+            ), ""
+        if cmd[:3] == ["gh", "pr", "create"]:
+            created["command"] = cmd
+            return 0, "https://github.com/upstream/target/pull/42\n", ""
+        if cmd and cmd[0] == "gh":
+            raise AssertionError(f"unexpected gh command: {cmd}")
+        return real_run(cmd, cwd=cwd, timeout=timeout)
+
+    monkeypatch.setattr(publisher, "_run", fake_run)
+    monkeypatch.setattr(
+        publisher,
+        "wait_for_fork",
+        lambda repo_dir, branch, logger=None: (True, "pushed\n", ""),
+    )
+    try:
+        code, report = publisher.publish(
+            "target",
+            approved=True,
+            workspace=workspace,
+            logger=Logger(prefix="PUBLISHER", stream=io.StringIO()),
+        )
+    finally:
+        monkeypatch.setattr(publisher, "_run", real_run)
+
+    assert code == 0
+    assert report["pr_url"] == "https://github.com/upstream/target/pull/42"
+    assert report["draft"] is True
+    assert report["labels"] == ["bug", "automated"]
+    assert report["reviewers"] == ["maintainer"]
+    assert report["force_with_lease"] is True
+
+    command = created["command"]
+    assert "--draft" in command
+    assert command.count("--label") == 2
+    assert "--reviewer" in command
+    pipeline = json.loads((workspace / "target-pipeline.json").read_text(encoding="utf-8"))
+    assert pipeline["status"] == "published"
+    assert (workspace / "target-publish-report.json").exists()
+

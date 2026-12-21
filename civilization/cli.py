@@ -5,7 +5,18 @@ from __future__ import annotations
 import argparse
 import json
 
-from . import architect, builder, loop, memory, orchestrator, publisher, reviewer, scout
+from . import (
+    architect,
+    builder,
+    doctor,
+    loop,
+    memory,
+    orchestrator,
+    publisher,
+    reviewer,
+    scout,
+    status,
+)
 from .common import CivilizationError, Logger, emit_json
 
 
@@ -58,6 +69,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Validate the Work Order and print the plan without changing files",
     )
+    p.add_argument(
+        "--sandbox",
+        action="store_true",
+        help="Run verification commands under the sandbox allowlist with an isolated home/tmp",
+    )
+    p.add_argument(
+        "--allow-command",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Extra executable name to allow in sandbox mode (repeatable)",
+    )
 
     p = sub.add_parser("review", help="Audit a Builder branch against its base branch")
     _add_common_flags(p, suppress=True)
@@ -74,6 +97,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=600,
         help="Timeout per test command in seconds (default: 600)",
     )
+    p.add_argument(
+        "--sandbox",
+        action="store_true",
+        help="Run test commands under the sandbox allowlist with an isolated home/tmp",
+    )
+    p.add_argument(
+        "--allow-command",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Extra executable name to allow in sandbox mode (repeatable)",
+    )
 
     p = sub.add_parser("orchestrate", help="Run analyze -> build -> review and stop at the human gate")
     _add_common_flags(p, suppress=True)
@@ -86,6 +121,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Re-run the Architect even if a Blueprint exists",
     )
+    p.add_argument(
+        "--sandbox",
+        action="store_true",
+        help="Run Builder and Reviewer commands under the sandbox allowlist",
+    )
+    p.add_argument(
+        "--allow-command",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Extra executable name to allow in sandbox mode (repeatable)",
+    )
 
     p = sub.add_parser("publish", help="Publish a reviewed branch as a PR after explicit human approval")
     _add_common_flags(p, suppress=True)
@@ -97,6 +144,28 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run",
         action="store_true",
         help="Validate and print the plan without pushing or opening a PR",
+    )
+    p.add_argument("--draft", action="store_true", help="Create the Pull Request as a draft")
+    p.add_argument(
+        "--label",
+        action="append",
+        dest="labels",
+        default=[],
+        metavar="LABEL",
+        help="Label to add to a new Pull Request (repeatable)",
+    )
+    p.add_argument(
+        "--reviewer",
+        action="append",
+        dest="reviewers",
+        default=[],
+        metavar="LOGIN",
+        help="GitHub login to request review from on a new Pull Request (repeatable)",
+    )
+    p.add_argument(
+        "--auto-rebase",
+        action="store_true",
+        help="Rebase the branch onto origin/<base> if the upstream base advanced",
     )
 
     p = sub.add_parser("loop", help="Run one autonomous Scout sweep")
@@ -128,6 +197,13 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_flags(mp, suppress=True)
     mp.add_argument("repo_name", help="Target repository name")
     mp.add_argument("text", help="Lesson text")
+
+    p = sub.add_parser("doctor", help="Check the local toolchain, authentication, and workspace")
+    _add_common_flags(p, suppress=True)
+
+    p = sub.add_parser("status", help="Show pipeline status for all targets")
+    _add_common_flags(p, suppress=True)
+    p.add_argument("repo_name", nargs="?", help="Limit output to one target")
 
     return parser
 
@@ -172,6 +248,8 @@ def _cmd_build(args, logger: Logger) -> int:
         args.workorder,
         workspace=args.workspace,
         dry_run=args.dry_run,
+        sandbox=args.sandbox,
+        allowed_commands=args.allow_command,
         logger=logger,
     )
     if args.json:
@@ -185,6 +263,8 @@ def _cmd_review(args, logger: Logger) -> int:
         base=args.base,
         test_commands=args.test_command,
         timeout=args.test_timeout,
+        sandbox=args.sandbox,
+        allowed_commands=args.allow_command,
         workspace=args.workspace,
         logger=logger,
     )
@@ -200,6 +280,8 @@ def _cmd_orchestrate(args, logger: Logger) -> int:
         base=args.base,
         workorder=args.workorder,
         force_analyze=args.force_analyze,
+        sandbox=args.sandbox,
+        allowed_commands=args.allow_command,
         workspace=args.workspace,
         logger=logger,
     )
@@ -215,6 +297,10 @@ def _cmd_publish(args, logger: Logger) -> int:
         base=args.base,
         fork_name=args.fork_name,
         dry_run=args.dry_run,
+        draft=args.draft,
+        labels=args.labels,
+        reviewers=args.reviewers,
+        auto_rebase=args.auto_rebase,
         workspace=args.workspace,
         logger=logger,
     )
@@ -289,6 +375,24 @@ def _cmd_memory(args, logger: Logger) -> int:
     return 1
 
 
+def _cmd_doctor(args, logger: Logger) -> int:
+    code, report = doctor.run_doctor(workspace=args.workspace, logger=logger)
+    if args.json:
+        emit_json(report)
+    return code
+
+
+def _cmd_status(args, logger: Logger) -> int:
+    code, report = status.run_status(
+        workspace=args.workspace,
+        repo_name=args.repo_name,
+        logger=logger,
+    )
+    if args.json:
+        emit_json(report)
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -301,6 +405,8 @@ def main(argv: list[str] | None = None) -> int:
         "publish": "PUBLISHER",
         "loop": "LOOP",
         "memory": "MEMORY",
+        "doctor": "DOCTOR",
+        "status": "STATUS",
     }.get(args.command, "CIVILIZATION")
     logger = Logger(prefix=prefix, json_mode=args.json, verbose=args.verbose)
 
@@ -313,6 +419,8 @@ def main(argv: list[str] | None = None) -> int:
         "publish": _cmd_publish,
         "loop": _cmd_loop,
         "memory": _cmd_memory,
+        "doctor": _cmd_doctor,
+        "status": _cmd_status,
     }
     try:
         return handlers[args.command](args, logger)

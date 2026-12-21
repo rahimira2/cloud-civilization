@@ -161,6 +161,43 @@ def run_command(
         }
 
 
+def hooks_disabled_args(repo_dir) -> list[str]:
+    """Return ``git -c`` arguments that disable repository hooks and fsmonitor.
+
+    The hooks directory is an empty directory inside the repository's git dir so an
+    untrusted target cannot execute code during checkout, commit, or push.
+    """
+    repo_path = Path(repo_dir)
+    git_dir = repo_path / ".git"
+    if git_dir.is_file():
+        try:
+            text = git_dir.read_text(encoding="utf-8", errors="replace").strip()
+            match = re.match(r"gitdir:\s*(.+)", text)
+            if match:
+                candidate = Path(match.group(1).strip())
+                git_dir = candidate if candidate.is_absolute() else (repo_path / candidate)
+        except OSError:
+            pass
+
+    hooks_dir: Path | None = None
+    try:
+        candidate = git_dir / "civilization-no-hooks"
+        candidate.mkdir(parents=True, exist_ok=True)
+        hooks_dir = candidate
+    except OSError:
+        try:
+            fallback = Path(tempfile.gettempdir()) / "cloud-civilization-no-hooks"
+            fallback.mkdir(parents=True, exist_ok=True)
+            hooks_dir = fallback
+        except OSError:
+            hooks_dir = None
+
+    args = ["-c", "core.fsmonitor=false"]
+    if hooks_dir is not None:
+        args = ["-c", f"core.hooksPath={hooks_dir.as_posix()}", *args]
+    return args
+
+
 def resolve_base_branch(repo_dir, explicit: str | None = None) -> str:
     """Resolve the base branch, auto-detecting origin/HEAD when *explicit* is empty or 'auto'."""
     if explicit and explicit != "auto":

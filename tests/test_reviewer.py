@@ -9,6 +9,7 @@ from conftest import run_git
 
 from civilization import reviewer
 from civilization.common import Logger
+from civilization.sandbox import SandboxError
 
 
 def test_parse_added_lines():
@@ -153,3 +154,53 @@ def test_review_fatal_errors(tmp_path, workspace):
     (target / ".git").mkdir()
     with pytest.raises(reviewer.ReviewerError):
         reviewer.review("target", workspace=workspace, logger=Logger(stream=io.StringIO()))
+
+
+def test_review_scrubs_sensitive_environment(tmp_path, make_repo, workspace, monkeypatch):
+    make_feature_repo(workspace, make_repo)
+    monkeypatch.setenv("GH_TOKEN", "secret-token")
+    command = (
+        f'"{sys.executable}" -c "import os,sys; '
+        "sys.exit(1 if os.environ.get('GH_TOKEN') else 0)\""
+    )
+    code, report = reviewer.review(
+        "target",
+        test_commands=[command],
+        workspace=workspace,
+        logger=Logger(prefix="REVIEWER", stream=io.StringIO()),
+    )
+    assert code == 0, report["findings"]
+    assert report["env_scrubbed"] is True
+    assert report["test_result"]["exit_code"] == 0
+
+
+def test_review_sandbox_rejects_disallowed_command(tmp_path, make_repo, workspace):
+    make_feature_repo(workspace, make_repo)
+    with pytest.raises(SandboxError):
+        reviewer.review(
+            "target",
+            test_commands=["curl https://example.com"],
+            sandbox=True,
+            workspace=workspace,
+            logger=Logger(prefix="REVIEWER", stream=io.StringIO()),
+        )
+    assert not (workspace / "target-review-report.json").exists()
+
+
+def test_review_sandbox_isolates_home(tmp_path, make_repo, workspace):
+    make_feature_repo(workspace, make_repo)
+    code = (
+        "import os,sys; "
+        "home=os.environ.get('HOME','') or os.environ.get('USERPROFILE',''); "
+        "sys.exit(0 if '.sandbox' in home else 1)"
+    )
+    exit_code, report = reviewer.review(
+        "target",
+        test_commands=[f'"{sys.executable}" -c "{code}"'],
+        sandbox=True,
+        workspace=workspace,
+        logger=Logger(prefix="REVIEWER", stream=io.StringIO()),
+    )
+    assert exit_code == 0, report["findings"]
+    assert report["sandbox"] is True
+    assert (workspace / ".sandbox" / "target" / "home").is_dir()

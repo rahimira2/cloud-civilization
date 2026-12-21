@@ -143,3 +143,21 @@ def test_load_work_order_missing_and_invalid(tmp_path):
     valid = tmp_path / "valid.json"
     valid.write_text(json.dumps(valid_order()), encoding="utf-8")
     assert load_work_order(valid)["repo_name"] == "demo"
+
+
+def test_sandbox_and_pr_metadata_validation():
+    valid = valid_order(
+        sandbox=True,
+        allowed_commands=["custom-tool"],
+        pr_draft=True,
+        pr_labels=["bug"],
+        pr_reviewers=["maintainer"],
+    )
+    assert validate_work_order(valid) == []
+
+    assert any("sandbox must be a boolean" in error for error in validate_work_order(valid_order(sandbox="yes")))
+    assert any("pr_draft must be a boolean" in error for error in validate_work_order(valid_order(pr_draft=1)))
+    assert any("allowed_commands" in error for error in validate_work_order(valid_order(allowed_commands="tool")))
+    assert any("allowed_commands" in error for error in validate_work_order(valid_order(allowed_commands=[""])))
+    assert any("pr_labels" in error for error in validate_work_order(valid_order(pr_labels=[""])))
+    assert any("pr_reviewers" in error for error in validate_work_order(valid_order(pr_reviewers="maintainer")))

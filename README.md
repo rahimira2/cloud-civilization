@@ -92,6 +92,9 @@ After installation, the `civilization` console script is available and equivalen
 ### Typical workflow
 
 ```bash
+# 0) Doctor: verify Python, git, gh, gh auth, optional graphify, workspace and memory
+python -m civilization doctor
+
 # 1) Scout: find candidate repositories
 python -m civilization scout --query "label:help-wanted" --limit 5
 
@@ -102,24 +105,31 @@ python -m civilization analyze https://github.com/<owner>/<repo> --name <short-n
 #    See docs/WORK_ORDER.md for the schema.
 
 # 4) Builder: validate first, then execute on an isolated branch
+#    --sandbox enforces the command allowlist, isolates HOME/TMP, scrubs secrets and disables Git hooks
 python -m civilization build workorders/<short-name>/workorder.json --dry-run
-python -m civilization build workorders/<short-name>/workorder.json
+python -m civilization build workorders/<short-name>/workorder.json --sandbox
 
 # 5) Reviewer: audit the branch against its base and run verification commands
-python -m civilization review <short-name> --base auto \
+python -m civilization review <short-name> --base auto --sandbox \
   --test-command "pytest -q" --test-command "ruff check ."
 
 # 6) Orchestrator: analyze -> build -> review, stopping at the human gate
-python -m civilization orchestrate --repo-name <short-name> --base auto
+python -m civilization orchestrate --repo-name <short-name> --base auto --sandbox
 
 # 7) Publisher: inspect the plan, then publish after explicit human approval
 python -m civilization publish <short-name> --approved --dry-run
 python -m civilization publish <short-name> --approved
+#    Optional PR metadata and base handling:
+#    --draft --label needs-triage --reviewer <login> --auto-rebase
 
-# 8) Autonomous sweep: scout -> filter -> analyze -> (pipeline if a Work Order exists)
+# 8) Status: inspect pipeline, build, review and publish state for all targets
+python -m civilization status
+python -m civilization status <short-name> --json
+
+# 9) Autonomous sweep: scout -> filter -> analyze -> (pipeline if a Work Order exists)
 python -m civilization loop --limit 10 --max-targets 1
 
-# 9) Collective memory
+# 10) Collective memory
 python -m civilization memory summary
 python -m civilization memory show <short-name>
 python -m civilization memory add-lesson <short-name> "Lesson text"
@@ -129,6 +139,12 @@ Every command accepts `--workspace <dir>` (or the `CLOUD_CIVILIZATION_WORKSPACE`
 variable), `--json` for machine-readable output, and `--verbose`. Blueprints, clones, patches,
 reports and pipeline state are written under `workspace/`. Collective memory lives under
 `memory/` (override with `CLOUD_CIVILIZATION_MEMORY_DIR`).
+
+Commands that run repository-controlled build/test scripts (`build`, `review`, and
+`orchestrate`) always scrub credential-like variables such as `GITHUB_TOKEN`, `GH_TOKEN`,
+`NPM_TOKEN`, `AWS_*`, `OPENAI_API_KEY`, and `SSH_AUTH_SOCK` from the command environment, even
+without `--sandbox`. Pass `--allow-command <name>` (repeatable) or set `allowed_commands` in a
+Work Order to extend the sandbox allowlist.
 
 ### Backward-compatible entry points
 
@@ -153,7 +169,8 @@ New integrations should prefer `python -m civilization <command>`.
 .
 ├── civilization/            # Unified Python package and CLI
 │   ├── cli.py               # argparse entry point for all commands
-│   ├── common.py            # paths, JSON I/O, subprocess runner, logging
+│   ├── common.py            # paths, JSON I/O, subprocess runner, logging, Git hook disabling
+│   ├── sandbox.py           # env credential scrubbing, command allowlist, isolated HOME/TMP
 │   ├── state.py             # PipelineStatus enum + validated transitions
 │   ├── workorder.py         # Work Order schema validation + safe paths
 │   ├── scout.py             # GitHub repository search
@@ -161,9 +178,11 @@ New integrations should prefer `python -m civilization <command>`.
 │   ├── builder.py           # apply Work Order, verify, rollback, commit, patch
 │   ├── reviewer.py          # diff audit, secret/code heuristics, test runner, verdict
 │   ├── orchestrator.py      # analyze -> build -> review -> human gate
-│   ├── publisher.py         # gated fork/push/PR creation
+│   ├── publisher.py         # gated fork/push/PR creation with duplicate checks
 │   ├── loop.py              # one Scout -> Architect sweep
-│   └── memory.py            # collective memory ledger + graph sync
+│   ├── memory.py            # collective memory ledger + graph sync
+│   ├── doctor.py            # local toolchain/auth/workspace diagnostics
+│   └── status.py            # workspace-wide pipeline status overview
 ├── agents/                  # Role identities + legacy prototype wrappers
 ├── core/                    # Legacy loop/memory wrappers
 ├── workorders/              # Reproducible Work Orders from the reference repairs
@@ -181,6 +200,18 @@ New integrations should prefer `python -m civilization <command>`.
 
 ## Safety and Human Gate
 
+- **Environment scrubbing** (`sandbox.py`): Builder and Reviewer test commands always run with
+  credential-like environment variables removed (`GITHUB_TOKEN`, `GH_TOKEN`, `NPM_TOKEN`,
+  `AWS_*`, `OPENAI_API_KEY`, `SSH_AUTH_SOCK`, `KUBECONFIG`, and name patterns containing
+  `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, etc.).
+- **Sandbox mode** (`--sandbox`, or `"sandbox": true` in a Work Order): verification/test
+  commands must match a build/test tool allowlist, shell redirection/pipes/command
+  substitution are rejected, `HOME`/`TMP`/caches are isolated under `workspace/.sandbox/`, and
+  sensitive environment assignments are refused. The allowlist can be extended with
+  `--allow-command` or `allowed_commands`.
+- **Git hook isolation**: all Builder, Reviewer and Publisher Git invocations pass a private
+  empty `core.hooksPath` and disable `core.fsmonitor`, so hooks from a cloned target cannot run
+  during checkout, commit, rebase, or push.
 - **Builder** writes only declared relative paths inside the target clone, runs the declared
   verification commands, rolls back on failure, and commits only after verification passes.
   It emits a full `git format-patch` file and a build report.
@@ -191,12 +222,18 @@ New integrations should prefer `python -m civilization <command>`.
   `awaiting_human_approval`; it never pushes or opens Pull Requests.
 - **Publisher** refuses to run without `--approved`, requires pipeline status
   `awaiting_human_approval`, a clean `APPROVE` review with zero blocking findings, a clean
-  working tree, the expected branch, and an upstream base that has not advanced. It pushes the
-  branch to a fork under the authenticated account and opens a Pull Request against upstream.
-  It never pushes to the upstream repository directly.
+  working tree, and the expected branch. Before pushing it checks existing PRs for the same
+  head branch: an open PR is reused, while merged or closed PRs cause a refusal to avoid
+  duplicates. It uses `--force-with-lease`, verifies the base has not advanced (or rebases with
+  `--auto-rebase`), verifies an existing repository is actually a fork of the target upstream,
+  pushes the branch to the `fork` remote (never `origin`), and opens a Pull Request with
+  optional `--draft`, `--label`, and `--reviewer` metadata.
 - **Work Order validation** rejects absolute paths, `..` traversal, duplicate/conflicting
-  paths, invalid branch names, missing template sources, and malformed commands before any
-  repository mutation.
+  paths, invalid branch names, missing template sources, malformed commands, and invalid
+  sandbox/PR metadata before any repository mutation.
+- **Doctor** checks the local runtime, `git`, `gh`, GitHub authentication, optional `graphify`,
+  workspace writability, collective memory, and Work Order validity. **Status** summarizes
+  pipeline/build/review/PR state and the next action per target.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full state machine and artifact
 reference, and [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md) for the Work Order contract.
@@ -205,6 +242,10 @@ reference, and [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md) for the Work Order con
 
 - The Reviewer is a static heuristic scanner plus the configured test commands. It is not a
   proof of correctness or security; human review of the PR remains essential.
+- **Sandbox mode is defense-in-depth, not a container or virtual machine.** Commands still run
+  as the current OS user, network access is not blocked, and a buggy or malicious build script
+  can still modify files the current user can access. Use a dedicated low-privilege OS account,
+  container, or VM for adversarial repositories.
 - The Architect's structural scan is heuristic (regex-based TODO/stub/empty-body detection).
   Graph-based signals are used when `graphify` is available.
 - The deterministic package does not author repairs. An agent or human must produce the Work
@@ -215,6 +256,8 @@ reference, and [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md) for the Work Order con
   same workspace. Workspace artifacts and clones are local and git-ignored.
 - `memory/` in this repository is a snapshot from the reference deployment; it is not a hosted
   service or shared database. Use `CLOUD_CIVILIZATION_MEMORY_DIR` to point at a separate ledger.
+- `--auto-rebase` updates the branch after the review report was produced; re-running the
+  Reviewer before publishing is recommended when the rebase is non-trivial.
 
 ## Reference Deployment and Scheduled Autonomy
 
