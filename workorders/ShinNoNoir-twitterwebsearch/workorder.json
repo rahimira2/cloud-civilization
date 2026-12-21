@@ -1,0 +1,32 @@
+{
+  "repo_name": "ShinNoNoir-twitterwebsearch",
+  "target_repo": "https://github.com/ShinNoNoir/twitterwebsearch",
+  "fork_name": "twitterwebsearch",
+  "branch": "civilization/python3-modernization",
+  "commit_message": "Modernize to Python 3, handle non-JSON responses, add tests and CI\n\n- Port package, examples and setup.py from Python 2 to Python 3\n- Fix package-relative imports and URL quoting\n- Raise a clear TwitterWebSearchError when Twitter returns HTML or an error\n- Stop writing debug dumps into the working directory\n- Guard pagination against missing or repeated cursors\n- Add unittest suite for parser, io and searcher with HTML fixtures\n- Add GitHub Actions CI matrix and update README for Python 3",
+  "files": [
+    { "path": "twitterwebsearch/__init__.py", "from": "twitterwebsearch/__init__.py" },
+    { "path": "twitterwebsearch/errors.py", "from": "twitterwebsearch/errors.py" },
+    { "path": "twitterwebsearch/io.py", "from": "twitterwebsearch/io.py" },
+    { "path": "twitterwebsearch/parser.py", "from": "twitterwebsearch/parser.py" },
+    { "path": "twitterwebsearch/searcher.py", "from": "twitterwebsearch/searcher.py" },
+    { "path": "setup.py", "from": "setup.py" },
+    { "path": "pyproject.toml", "from": "pyproject.toml" },
+    { "path": "examples/quickstart.py", "from": "examples/quickstart.py" },
+    { "path": "examples/without_date_range.py", "from": "examples/without_date_range.py" },
+    { "path": "tests/__init__.py", "from": "tests/__init__.py" },
+    { "path": "tests/fixtures/search_results.html", "from": "tests/fixtures/search_results.html" },
+    { "path": "tests/test_parser.py", "from": "tests/test_parser.py" },
+    { "path": "tests/test_io.py", "from": "tests/test_io.py" },
+    { "path": "tests/test_searcher.py", "from": "tests/test_searcher.py" },
+    { "path": ".github/workflows/ci.yml", "from": ".github/workflows/ci.yml" },
+    { "path": "README.md", "from": "README.md" },
+    { "path": ".gitignore", "from": ".gitignore" }
+  ],
+  "commands": [
+    "python -m pip install -e . --quiet --disable-pip-version-check",
+    "python -m compileall -q twitterwebsearch examples",
+    "python -m unittest discover -s tests -v"
+  ],
+  "command_timeout": 600
+}

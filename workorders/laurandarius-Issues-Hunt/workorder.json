@@ -1,0 +1,22 @@
+{
+  "repo_name": "laurandarius-Issues-Hunt",
+  "target_repo": "https://github.com/laurandarius/Issues-Hunt",
+  "fork_name": "Issues-Hunt",
+  "branch": "civilization/tests-ci-license",
+  "commit_message": "Extract search URL helpers, add tests, CI and license\n\n- Extract buildSearchUrl and parsePageLinks from App.js\n- Add Jest tests for URL building and Link header parsing\n- Run tests without watch mode so CI and scripts exit\n- Add GitHub Actions CI workflow\n- Add MIT LICENSE and document testing in README",
+  "files": [
+    { "path": "src/lib/githubSearch.js", "from": "src/lib/githubSearch.js" },
+    { "path": "src/lib/githubSearch.test.js", "from": "src/lib/githubSearch.test.js" },
+    { "path": "src/App.js", "from": "src/App.js" },
+    { "path": "package.json", "from": "package.json" },
+    { "path": ".github/workflows/ci.yml", "from": ".github/workflows/ci.yml" },
+    { "path": "README.md", "from": "README.md" },
+    { "path": "LICENSE", "from": "LICENSE" }
+  ],
+  "commands": [
+    "npm install --no-audit --no-fund --package-lock=false --legacy-peer-deps",
+    "npm test",
+    "set NODE_OPTIONS=--openssl-legacy-provider&& npm run build"
+  ],
+  "command_timeout": 600
+}

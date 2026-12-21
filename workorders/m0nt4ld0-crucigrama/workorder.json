@@ -1,0 +1,31 @@
+{
+  "repo_name": "m0nt4ld0-crucigrama",
+  "target_repo": "https://github.com/m0nt4ld0/crucigrama",
+  "fork_name": "crucigrama",
+  "branch": "civilization/fix-print-answers-tests",
+  "commit_message": "Fix print and view-answers bugs, add tests, CI and license\n\n- Use react-to-print v3 contentRef API so the Print button opens the dialog\n- Read showAnswers from context so View Answers populates the grid\n- Stop the timer when answers are revealed\n- Move hooks above the early return in DrawCrossword\n- Render a styled, blank printable copy with print-friendly cell styles\n- Load Tailwind through Vite instead of the production CDN script\n- Add Vitest and Testing Library tests for timer and puzzle behavior\n- Add GitHub Actions CI, MIT LICENSE and testing docs",
+  "files": [
+    { "path": "package.json", "from": "package.json" },
+    { "path": "package-lock.json", "from": "package-lock.json" },
+    { "path": "vite.config.js", "from": "vite.config.js" },
+    { "path": "eslint.config.js", "from": "eslint.config.js" },
+    { "path": "index.html", "from": "index.html" },
+    { "path": "src/index.css", "from": "src/index.css" },
+    { "path": "src/components/Controls.jsx", "from": "src/components/Controls.jsx" },
+    { "path": "src/components/CrosswordContainer.jsx", "from": "src/components/CrosswordContainer.jsx" },
+    { "path": "src/components/CustomPuzzleUsingJSON.jsx", "from": "src/components/CustomPuzzleUsingJSON.jsx" },
+    { "path": "src/App.test.jsx", "from": "src/App.test.jsx" },
+    { "path": "src/scripts/timer-crossword.test.js", "from": "src/scripts/timer-crossword.test.js" },
+    { "path": "src/test/setup.js", "from": "src/test/setup.js" },
+    { "path": ".github/workflows/ci.yml", "from": ".github/workflows/ci.yml" },
+    { "path": "LICENSE", "from": "LICENSE" },
+    { "path": "README.md", "from": "README.md" }
+  ],
+  "commands": [
+    "npm ci --no-audit --no-fund",
+    "npm run lint",
+    "npm test",
+    "npm run build"
+  ],
+  "command_timeout": 900
+}

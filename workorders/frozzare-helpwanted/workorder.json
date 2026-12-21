@@ -1,0 +1,22 @@
+{
+  "repo_name": "frozzare-helpwanted",
+  "target_repo": "https://github.com/frozzare/helpwanted",
+  "fork_name": "helpwanted-frozzare",
+  "branch": "civilization/modernize-go-modules",
+  "commit_message": "Modernize to Go modules, fix query building, add tests and CI\n\n- Add go.mod/go.sum and remove obsolete govendor directory\n- Skip empty language/label values and trim spaces in Query()\n- Add tests for Query() and formatTime()\n- Add GitHub Actions CI workflow\n- Expand README with flags, examples and development docs",
+  "files": [
+    { "path": "go.mod", "from": "go.mod" },
+    { "path": "go.sum", "from": "go.sum" },
+    { "path": "search/search.go", "from": "search/search.go" },
+    { "path": "search/search_test.go", "from": "search/search_test.go" },
+    { "path": "main_test.go", "from": "main_test.go" },
+    { "path": ".github/workflows/ci.yml", "from": ".github/workflows/ci.yml" },
+    { "path": "readme.md", "from": "readme.md" }
+  ],
+  "delete": [ "vendor" ],
+  "commands": [
+    "go build ./...",
+    "go test ./..."
+  ],
+  "command_timeout": 600
+}

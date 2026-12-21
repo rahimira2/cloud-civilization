@@ -1,0 +1,22 @@
+{
+  "repo_name": "epalmans-helpwanted",
+  "target_repo": "https://github.com/epalmans/helpwanted",
+  "fork_name": "helpwanted-epalmans",
+  "branch": "civilization/hardening",
+  "commit_message": "Harden dependency URL parsing, add tests and CI\n\n- Handle string and missing repository fields in package.json\n- Guard against malformed Packagist responses\n- Replace deprecated Buffer constructor with Buffer.from\n- Add node:test suite for URL parsing helpers\n- Add GitHub Actions CI matrix (Node 18/20/22)\n- Document development workflow in README",
+  "files": [
+    { "path": "lib/github.js", "from": "lib/github.js" },
+    { "path": "lib/packageJson.js", "from": "lib/packageJson.js" },
+    { "path": "lib/composerJson.js", "from": "lib/composerJson.js" },
+    { "path": "test/github.test.js", "from": "test/github.test.js" },
+    { "path": "test/packageJson.test.js", "from": "test/packageJson.test.js" },
+    { "path": ".github/workflows/ci.yml", "from": ".github/workflows/ci.yml" },
+    { "path": "package.json", "from": "package.json" },
+    { "path": "README.md", "from": "README.md" }
+  ],
+  "commands": [
+    "npm install --no-package-lock --no-audit --no-fund",
+    "npm test"
+  ],
+  "command_timeout": 600
+}

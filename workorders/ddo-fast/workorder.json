@@ -1,0 +1,19 @@
+{
+  "repo_name": "ddo-fast",
+  "target_repo": "https://github.com/ddo/fast",
+  "fork_name": "fast-ddo",
+  "branch": "civilization/tests-ci-flags",
+  "commit_message": "Fix unit flag validation, harden output concurrency, add tests and CI\n\n- Reject all combinations of -k/-m/-g, including -m with -g\n- Stop the spinner goroutine cleanly and synchronize status updates\n- Wait for the measurement goroutine before printing the final result\n- Treat exact 1000/1000000 Kbps boundaries as Mbps/Gbps\n- Add unit tests for flag validation and unit formatting\n- Add GitHub Actions CI workflow and testing docs",
+  "files": [
+    { "path": "fast.go", "from": "fast.go" },
+    { "path": "fast_test.go", "from": "fast_test.go" },
+    { "path": ".github/workflows/ci.yml", "from": ".github/workflows/ci.yml" },
+    { "path": "README.md", "from": "README.md" }
+  ],
+  "commands": [
+    "go build ./...",
+    "go vet ./...",
+    "go test ./..."
+  ],
+  "command_timeout": 600
+}

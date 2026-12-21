@@ -1,0 +1,568 @@
+{
+  "version": 1,
+  "targets": {
+    "epalmans-helpwanted": {
+      "repo_name": "epalmans-helpwanted",
+      "first_seen": "2026-12-20T09:01:44.955714+00:00",
+      "pipeline_runs": 3,
+      "lessons": [],
+      "repo_url": "https://github.com/epalmans/helpwanted",
+      "last_run": "2026-12-20T09:21:53.819437+00:00",
+      "blueprint": {
+        "gaps": 2,
+        "gap_types": [
+          "infrastructure",
+          "test"
+        ],
+        "steps": 2,
+        "code_files": 6,
+        "has_tests": false,
+        "has_ci": false
+      },
+      "build": {
+        "status": "no_changes",
+        "commit": null,
+        "patch": "workspace/epalmans-helpwanted-civilization-hardening.patch"
+      },
+      "review": {
+        "verdict": "APPROVE",
+        "findings": 0,
+        "blocking": 0,
+        "tests_passed": true
+      },
+      "status": "published",
+      "graph_synced": true
+    },
+    "frozzare-helpwanted": {
+      "repo_name": "frozzare-helpwanted",
+      "first_seen": "2026-12-20T09:01:45.686754+00:00",
+      "pipeline_runs": 3,
+      "lessons": [
+        {
+          "at": "2026-12-20T09:06:37.879134+00:00",
+          "text": "Adding go.mod while a legacy govendor vendor/ (no modules.txt) exists triggers 'inconsistent vendoring'; delete vendor/ (or run go mod vendor) as part of the module migration."
+        },
+        {
+          "at": "2026-12-20T09:22:44.328010+00:00",
+          "text": "Two upstream repos named helpwanted cannot both be forked under the same personal account; set a distinct fork_name in the Work Order (helpwanted-epalmans, helpwanted-frozzare) and keep fork names explicit for deterministic publishing."
+        }
+      ],
+      "repo_url": "https://github.com/frozzare/helpwanted",
+      "last_run": "2026-12-20T09:22:12.027037+00:00",
+      "blueprint": {
+        "gaps": 3,
+        "gap_types": [
+          "documentation",
+          "infrastructure",
+          "test"
+        ],
+        "steps": 3,
+        "code_files": 2,
+        "has_tests": false,
+        "has_ci": false
+      },
+      "status": "published",
+      "graph_synced": true,
+      "build": {
+        "status": "committed",
+        "commit": "34c1a1f",
+        "patch": "workspace/frozzare-helpwanted-civilization-modernize-go-modules.patch"
+      },
+      "review": {
+        "verdict": "APPROVE",
+        "findings": 1,
+        "blocking": 0,
+        "tests_passed": true
+      }
+    },
+    "corylanou-oss-helpwanted": {
+      "repo_name": "corylanou-oss-helpwanted",
+      "first_seen": "2026-12-20T09:01:58.892358+00:00",
+      "pipeline_runs": 1,
+      "lessons": [],
+      "repo_url": "https://github.com/corylanou/oss-helpwanted",
+      "last_run": "2026-12-20T09:01:58.892358+00:00",
+      "blueprint": {
+        "gaps": 2,
+        "gap_types": [
+          "infrastructure",
+          "test"
+        ],
+        "steps": 2,
+        "code_files": 0,
+        "has_tests": false,
+        "has_ci": false
+      },
+      "status": "analyzed",
+      "graph_synced": true
+    },
+    "laurandarius-Issues-Hunt": {
+      "repo_name": "laurandarius-Issues-Hunt",
+      "first_seen": "2026-12-20T09:02:23.166444+00:00",
+      "pipeline_runs": 3,
+      "lessons": [
+        {
+          "at": "2026-12-20T09:19:26.561392+00:00",
+          "text": "CRA 2 / webpack 4 on Node 17+ fails with ERR_OSSL_EVP_UNSUPPORTED: build with NODE_OPTIONS=--openssl-legacy-provider. Use 'react-scripts test --no-watch' so npm test exits non-interactively, and install with --package-lock=false --legacy-peer-deps because the 2019 lockfile pins darwin-only fsevents."
+        },
+        {
+          "at": "2026-12-20T09:27:36.963398+00:00",
+          "text": "Fork PR workflows on upstream repos wait for maintainer approval; to verify CI on GitHub Actions without touching upstream, open a temporary draft PR from the repair branch to master inside the fork (same owner runs immediately), watch the run, then close the draft PR."
+        }
+      ],
+      "repo_url": "https://github.com/laurandarius/Issues-Hunt",
+      "last_run": "2026-12-20T09:22:26.618819+00:00",
+      "blueprint": {
+        "gaps": 3,
+        "gap_types": [
+          "documentation",
+          "infrastructure",
+          "test"
+        ],
+        "steps": 3,
+        "code_files": 22,
+        "has_tests": false,
+        "has_ci": false
+      },
+      "status": "published",
+      "graph_synced": true,
+      "build": {
+        "status": "committed",
+        "commit": "7db83e4",
+        "patch": "workspace/laurandarius-Issues-Hunt-civilization-tests-ci-license.patch"
+      },
+      "review": {
+        "verdict": "APPROVE",
+        "findings": 0,
+        "blocking": 0,
+        "tests_passed": true
+      }
+    },
+    "ShinNoNoir-twitterwebsearch": {
+      "repo_name": "ShinNoNoir-twitterwebsearch",
+      "first_seen": "2026-12-20T09:39:57.668896+00:00",
+      "pipeline_runs": 6,
+      "lessons": [
+        {
+          "at": "2026-12-20T09:47:42.148810+00:00",
+          "text": "Reviewer prototype now auto-detects Python unittest suites under tests/ (python -m unittest discover -s tests -q); before this, unittest-only Python targets were reviewed with tests skipped."
+        },
+        {
+          "at": "2026-12-20T09:49:14.937668+00:00",
+          "text": "Adding pyproject.toml makes the Reviewer prefer pytest -q; check for unittest suites under tests/ before falling back to pyproject-based pytest detection."
+        },
+        {
+          "at": "2026-12-20T09:54:20.471242+00:00",
+          "text": "ubuntu-latest is Ubuntu 26.04 where actions/setup-python cannot find Python 3.9; pin the 3.9 matrix entry to ubuntu-22.04 and verify CI in a temporary fork draft PR."
+        }
+      ],
+      "repo_url": "https://github.com/ShinNoNoir/twitterwebsearch",
+      "last_run": "2026-12-20T09:50:30.619224+00:00",
+      "blueprint": {
+        "gaps": 2,
+        "gap_types": [
+          "infrastructure",
+          "test"
+        ],
+        "steps": 2,
+        "code_files": 7,
+        "has_tests": false,
+        "has_ci": false
+      },
+      "build": {
+        "status": "committed",
+        "commit": "bf85393",
+        "patch": "workspace/ShinNoNoir-twitterwebsearch-civilization-python3-modernization.patch"
+      },
+      "status": "published",
+      "graph_synced": true,
+      "review": {
+        "verdict": "APPROVE",
+        "findings": 2,
+        "blocking": 0,
+        "tests_passed": true
+      }
+    },
+    "m0nt4ld0-crucigrama": {
+      "repo_name": "m0nt4ld0-crucigrama",
+      "first_seen": "2026-12-20T09:46:08.056699+00:00",
+      "pipeline_runs": 2,
+      "lessons": [
+        {
+          "at": "2026-12-20T09:47:42.259806+00:00",
+          "text": "react-to-print v3 requires contentRef (the v2 content callback is ignored and logs 'did not receive a contentRef'); print copies also need the CSS color variables on the cloned node, and Tailwind must be imported through Vite instead of the production CDN script."
+        }
+      ],
+      "repo_url": "https://github.com/m0nt4ld0/crucigrama",
+      "last_run": "2026-12-20T09:50:47.918364+00:00",
+      "blueprint": {
+        "gaps": 3,
+        "gap_types": [
+          "documentation",
+          "infrastructure",
+          "test"
+        ],
+        "steps": 3,
+        "code_files": 18,
+        "has_tests": false,
+        "has_ci": false
+      },
+      "build": {
+        "status": "committed",
+        "commit": "696811c",
+        "patch": "workspace/m0nt4ld0-crucigrama-civilization-fix-print-answers-tests.patch"
+      },
+      "review": {
+        "verdict": "APPROVE",
+        "findings": 1,
+        "blocking": 0,
+        "tests_passed": true
+      },
+      "status": "published",
+      "graph_synced": true
+    },
+    "ddo-fast": {
+      "repo_name": "ddo-fast",
+      "first_seen": "2026-12-20T09:47:29.142062+00:00",
+      "pipeline_runs": 2,
+      "lessons": [
+        {
+          "at": "2026-12-20T09:47:42.374847+00:00",
+          "text": "When a JS target's Work Order adds devDependencies and CI uses npm ci, include the regenerated package-lock.json in the Work Order files; otherwise npm ci fails on lockfile drift."
+        },
+        {
+          "at": "2026-12-20T09:54:20.611242+00:00",
+          "text": "For fork PRs, upstream workflows wait for maintainer approval; create a temporary draft PR inside the fork to trigger pull_request CI, record the run URL, then close it."
+        }
+      ],
+      "repo_url": "https://github.com/ddo/fast",
+      "last_run": "2026-12-20T09:51:04.837230+00:00",
+      "blueprint": {
+        "gaps": 2,
+        "gap_types": [
+          "infrastructure",
+          "test"
+        ],
+        "steps": 2,
+        "code_files": 1,
+        "has_tests": false,
+        "has_ci": false
+      },
+      "build": {
+        "status": "committed",
+        "commit": "51d3a03",
+        "patch": "workspace/ddo-fast-civilization-tests-ci-flags.patch"
+      },
+      "review": {
+        "verdict": "APPROVE",
+        "findings": 0,
+        "blocking": 0,
+        "tests_passed": true
+      },
+      "status": "published",
+      "graph_synced": true
+    },
+    "cli-cli": {
+      "repo_name": "cli-cli",
+      "first_seen": "2026-12-20T19:06:18.868763+00:00",
+      "pipeline_runs": 6,
+      "lessons": [],
+      "last_run": "2026-12-20T19:59:15.077884+00:00",
+      "status": "published",
+      "graph_synced": true,
+      "repo_url": "https://github.com/cli/cli",
+      "blueprint": {
+        "gaps": 4,
+        "gap_types": [
+          "architecture",
+          "bug",
+          "feature"
+        ],
+        "steps": 4,
+        "code_files": 1213,
+        "has_tests": true,
+        "has_ci": true
+      },
+      "build": {
+        "status": "no_changes",
+        "commit": null,
+        "patch": "workspace/cli-cli-civilization-fix-match-head-commit-validation.patch"
+      },
+      "review": {
+        "verdict": "APPROVE",
+        "findings": 1,
+        "blocking": 0,
+        "tests_passed": true
+      }
+    },
+    "sinchang-pr-welcome-badge": {
+      "repo_name": "sinchang-pr-welcome-badge",
+      "first_seen": "2026-12-21T05:30:13.448102+00:00",
+      "pipeline_runs": 1,
+      "lessons": [],
+      "repo_url": "https://github.com/sinchang/pr-welcome-badge",
+      "last_run": "2026-12-21T05:30:13.448102+00:00",
+      "blueprint": {
+        "gaps": 2,
+        "gap_types": [
+          "infrastructure",
+          "test"
+        ],
+        "steps": 2,
+        "code_files": 5,
+        "has_tests": false,
+        "has_ci": false
+      },
+      "status": "analyzed",
+      "graph_synced": true
+    }
+  },
+  "events": [
+    {
+      "at": "2026-12-20T09:01:45.685785+00:00",
+      "type": "sync",
+      "repo": "epalmans-helpwanted",
+      "status": "awaiting_human_approval"
+    },
+    {
+      "at": "2026-12-20T09:01:46.670346+00:00",
+      "type": "sync",
+      "repo": "frozzare-helpwanted",
+      "status": "analyzed"
+    },
+    {
+      "at": "2026-12-20T09:01:59.776473+00:00",
+      "type": "sync",
+      "repo": "corylanou-oss-helpwanted",
+      "status": "analyzed"
+    },
+    {
+      "at": "2026-12-20T09:01:59.786472+00:00",
+      "type": "awaiting_builder_work_order",
+      "repo": "corylanou-oss-helpwanted",
+      "detail": "corylanou/oss-helpwanted"
+    },
+    {
+      "at": "2026-12-20T09:02:24.028240+00:00",
+      "type": "sync",
+      "repo": "laurandarius-Issues-Hunt",
+      "status": "analyzed"
+    },
+    {
+      "at": "2026-12-20T09:02:24.038723+00:00",
+      "type": "awaiting_builder_work_order",
+      "repo": "laurandarius-Issues-Hunt",
+      "detail": "laurandarius/Issues-Hunt"
+    },
+    {
+      "at": "2026-12-20T09:02:48.625372+00:00",
+      "type": "sync",
+      "repo": "epalmans-helpwanted",
+      "status": "awaiting_human_approval"
+    },
+    {
+      "at": "2026-12-20T09:06:27.310781+00:00",
+      "type": "sync",
+      "repo": "frozzare-helpwanted",
+      "status": "awaiting_human_approval"
+    },
+    {
+      "at": "2026-12-20T09:06:37.879134+00:00",
+      "type": "lesson",
+      "repo": "frozzare-helpwanted",
+      "detail": "Adding go.mod while a legacy govendor vendor/ (no modules.txt) exists triggers 'inconsistent vendoring'; delete vendor/ (or run go mod vendor) as part of the module migration."
+    },
+    {
+      "at": "2026-12-20T09:19:18.815060+00:00",
+      "type": "sync",
+      "repo": "laurandarius-Issues-Hunt",
+      "status": "awaiting_human_approval"
+    },
+    {
+      "at": "2026-12-20T09:19:26.561392+00:00",
+      "type": "lesson",
+      "repo": "laurandarius-Issues-Hunt",
+      "detail": "CRA 2 / webpack 4 on Node 17+ fails with ERR_OSSL_EVP_UNSUPPORTED: build with NODE_OPTIONS=--openssl-legacy-provider. Use 'react-scripts test --no-watch' so npm test exits non-interactively, and install with --package-lock=false --legacy-peer-deps because the 2019 lockfile pins darwin-only fsevents."
+    },
+    {
+      "at": "2026-12-20T09:21:54.545361+00:00",
+      "type": "sync",
+      "repo": "epalmans-helpwanted",
+      "status": "published"
+    },
+    {
+      "at": "2026-12-20T09:22:12.723206+00:00",
+      "type": "sync",
+      "repo": "frozzare-helpwanted",
+      "status": "published"
+    },
+    {
+      "at": "2026-12-20T09:22:27.268376+00:00",
+      "type": "sync",
+      "repo": "laurandarius-Issues-Hunt",
+      "status": "published"
+    },
+    {
+      "at": "2026-12-20T09:22:44.328010+00:00",
+      "type": "lesson",
+      "repo": "frozzare-helpwanted",
+      "detail": "Two upstream repos named helpwanted cannot both be forked under the same personal account; set a distinct fork_name in the Work Order (helpwanted-epalmans, helpwanted-frozzare) and keep fork names explicit for deterministic publishing."
+    },
+    {
+      "at": "2026-12-20T09:27:36.963398+00:00",
+      "type": "lesson",
+      "repo": "laurandarius-Issues-Hunt",
+      "detail": "Fork PR workflows on upstream repos wait for maintainer approval; to verify CI on GitHub Actions without touching upstream, open a temporary draft PR from the repair branch to master inside the fork (same owner runs immediately), watch the run, then close the draft PR."
+    },
+    {
+      "at": "2026-12-20T09:39:58.951573+00:00",
+      "type": "sync",
+      "repo": "ShinNoNoir-twitterwebsearch",
+      "status": "build_failed"
+    },
+    {
+      "at": "2026-12-20T09:40:40.884694+00:00",
+      "type": "sync",
+      "repo": "ShinNoNoir-twitterwebsearch",
+      "status": "awaiting_human_approval"
+    },
+    {
+      "at": "2026-12-20T09:46:09.224995+00:00",
+      "type": "sync",
+      "repo": "m0nt4ld0-crucigrama",
+      "status": "awaiting_human_approval"
+    },
+    {
+      "at": "2026-12-20T09:47:30.222060+00:00",
+      "type": "sync",
+      "repo": "ddo-fast",
+      "status": "awaiting_human_approval"
+    },
+    {
+      "at": "2026-12-20T09:47:42.034108+00:00",
+      "type": "sync",
+      "repo": "ShinNoNoir-twitterwebsearch",
+      "status": "awaiting_human_approval"
+    },
+    {
+      "at": "2026-12-20T09:47:42.148810+00:00",
+      "type": "lesson",
+      "repo": "ShinNoNoir-twitterwebsearch",
+      "detail": "Reviewer prototype now auto-detects Python unittest suites under tests/ (python -m unittest discover -s tests -q); before this, unittest-only Python targets were reviewed with tests skipped."
+    },
+    {
+      "at": "2026-12-20T09:47:42.259806+00:00",
+      "type": "lesson",
+      "repo": "m0nt4ld0-crucigrama",
+      "detail": "react-to-print v3 requires contentRef (the v2 content callback is ignored and logs 'did not receive a contentRef'); print copies also need the CSS color variables on the cloned node, and Tailwind must be imported through Vite instead of the production CDN script."
+    },
+    {
+      "at": "2026-12-20T09:47:42.374847+00:00",
+      "type": "lesson",
+      "repo": "ddo-fast",
+      "detail": "When a JS target's Work Order adds devDependencies and CI uses npm ci, include the regenerated package-lock.json in the Work Order files; otherwise npm ci fails on lockfile drift."
+    },
+    {
+      "at": "2026-12-20T09:48:46.211249+00:00",
+      "type": "sync",
+      "repo": "ShinNoNoir-twitterwebsearch",
+      "status": "changes_requested"
+    },
+    {
+      "at": "2026-12-20T09:49:14.809101+00:00",
+      "type": "sync",
+      "repo": "ShinNoNoir-twitterwebsearch",
+      "status": "awaiting_human_approval"
+    },
+    {
+      "at": "2026-12-20T09:49:14.937668+00:00",
+      "type": "lesson",
+      "repo": "ShinNoNoir-twitterwebsearch",
+      "detail": "Adding pyproject.toml makes the Reviewer prefer pytest -q; check for unittest suites under tests/ before falling back to pyproject-based pytest detection."
+    },
+    {
+      "at": "2026-12-20T09:50:31.460221+00:00",
+      "type": "sync",
+      "repo": "ShinNoNoir-twitterwebsearch",
+      "status": "published"
+    },
+    {
+      "at": "2026-12-20T09:50:48.591509+00:00",
+      "type": "sync",
+      "repo": "m0nt4ld0-crucigrama",
+      "status": "published"
+    },
+    {
+      "at": "2026-12-20T09:51:05.502740+00:00",
+      "type": "sync",
+      "repo": "ddo-fast",
+      "status": "published"
+    },
+    {
+      "at": "2026-12-20T09:54:20.471242+00:00",
+      "type": "lesson",
+      "repo": "ShinNoNoir-twitterwebsearch",
+      "detail": "ubuntu-latest is Ubuntu 26.04 where actions/setup-python cannot find Python 3.9; pin the 3.9 matrix entry to ubuntu-22.04 and verify CI in a temporary fork draft PR."
+    },
+    {
+      "at": "2026-12-20T09:54:20.611242+00:00",
+      "type": "lesson",
+      "repo": "ddo-fast",
+      "detail": "For fork PRs, upstream workflows wait for maintainer approval; create a temporary draft PR inside the fork to trigger pull_request CI, record the run URL, then close it."
+    },
+    {
+      "at": "2026-12-20T19:06:18.869727+00:00",
+      "type": "sync",
+      "repo": "cli-cli",
+      "status": "analyze_failed"
+    },
+    {
+      "at": "2026-12-20T19:09:28.826428+00:00",
+      "type": "sync",
+      "repo": "cli-cli",
+      "status": "build_failed"
+    },
+    {
+      "at": "2026-12-20T19:42:55.953484+00:00",
+      "type": "sync",
+      "repo": "cli-cli",
+      "status": "review_failed"
+    },
+    {
+      "at": "2026-12-20T19:56:11.064496+00:00",
+      "type": "sync",
+      "repo": "cli-cli",
+      "status": "changes_requested"
+    },
+    {
+      "at": "2026-12-20T19:58:03.906180+00:00",
+      "type": "sync",
+      "repo": "cli-cli",
+      "status": "awaiting_human_approval"
+    },
+    {
+      "at": "2026-12-20T19:59:15.946623+00:00",
+      "type": "sync",
+      "repo": "cli-cli",
+      "status": "published"
+    },
+    {
+      "at": "2026-12-21T05:30:07.920587+00:00",
+      "type": "skipped_not_code",
+      "repo": "Hiss56-hoyo",
+      "detail": "Hiss56/hoyo"
+    },
+    {
+      "at": "2026-12-21T05:30:15.726963+00:00",
+      "type": "sync",
+      "repo": "sinchang-pr-welcome-badge",
+      "status": "analyzed"
+    },
+    {
+      "at": "2026-12-21T05:30:15.736964+00:00",
+      "type": "awaiting_builder_work_order",
+      "repo": "sinchang-pr-welcome-badge",
+      "detail": "sinchang/pr-welcome-badge"
+    }
+  ]
+}

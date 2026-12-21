@@ -1,0 +1,4 @@
+# Cloned targets, generated graphs and blueprints are local artifacts
+workspace/
+__pycache__/
+*.pyc
