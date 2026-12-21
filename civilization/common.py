@@ -1,0 +1,235 @@
+"""Shared helpers used across the Cloud Civilization package."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+DEFAULT_WORKSPACE = None  # resolved lazily so ROOT can be detected first
+WORKSPACE_ENV = "CLOUD_CIVILIZATION_WORKSPACE"
+
+
+def _detect_root() -> Path:
+    """Return the repository root (or the current directory for packaged installs)."""
+    candidate = Path(__file__).resolve().parents[1]
+    if (candidate / "agents").is_dir() or (candidate / "memory").is_dir():
+        return candidate
+    return Path.cwd().resolve()
+
+
+ROOT = _detect_root()
+DEFAULT_WORKSPACE = ROOT / "workspace"
+
+
+class CivilizationError(Exception):
+    """Base exception for expected, user-facing errors."""
+
+
+def now() -> str:
+    """Return the current UTC timestamp in ISO-8601 format."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def resolve_workspace(explicit: str | os.PathLike[str] | None = None) -> Path:
+    """Resolve the workspace directory from an explicit value, env var, or default."""
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    env_value = os.environ.get(WORKSPACE_ENV)
+    if env_value:
+        return Path(env_value).expanduser().resolve()
+    return DEFAULT_WORKSPACE
+
+
+def read_json(path, default: Any = None) -> Any:
+    """Read a JSON file, returning *default* if it is missing or invalid."""
+    path = Path(path)
+    if not path.exists():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return default
+
+
+def write_json(path, data: Any) -> None:
+    """Atomically write *data* as pretty-printed UTF-8 JSON."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, indent=2, ensure_ascii=False, default=str) + "\n"
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(payload)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def relpath(path, base=None) -> str:
+    """Return *path* relative to the repository root (or *base*) when possible."""
+    resolved = Path(path).resolve()
+    anchor = Path(base).resolve() if base else ROOT
+    try:
+        return resolved.relative_to(anchor).as_posix()
+    except ValueError:
+        try:
+            return Path(os.path.relpath(resolved, anchor)).as_posix()
+        except ValueError:
+            return str(resolved)
+
+
+def truncate(text: str, limit: int) -> str:
+    """Keep only the last *limit* characters of *text*."""
+    if limit <= 0:
+        return ""
+    return text if len(text) <= limit else text[-limit:]
+
+
+def _decode(value: Any) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value or ""
+
+
+def run_command(
+    cmd: str | list[str],
+    cwd=None,
+    timeout: int = 300,
+    max_output: int | None = None,
+    env: dict[str, str] | None = None,
+) -> dict:
+    """Run a command and return a structured result instead of raising."""
+    started = time.time()
+    command = cmd if isinstance(cmd, str) else " ".join(str(part) for part in cmd)
+    try:
+        result = subprocess.run(
+            cmd,
+            cwd=str(cwd) if cwd is not None else None,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            encoding="utf-8",
+            errors="replace",
+            shell=isinstance(cmd, str),
+            env=env,
+        )
+        stdout = result.stdout or ""
+        stderr = result.stderr or ""
+        if max_output is not None:
+            stdout = truncate(stdout, max_output)
+            stderr = truncate(stderr, max_output)
+        return {
+            "command": command,
+            "exit_code": result.returncode,
+            "stdout": stdout,
+            "stderr": stderr,
+            "seconds": round(time.time() - started, 2),
+            "timed_out": False,
+        }
+    except subprocess.TimeoutExpired as exc:
+        stdout = _decode(exc.stdout)
+        if max_output is not None:
+            stdout = truncate(stdout, max_output)
+        return {
+            "command": command,
+            "exit_code": -1,
+            "stdout": stdout,
+            "stderr": f"Timed out after {timeout}s",
+            "seconds": round(time.time() - started, 2),
+            "timed_out": True,
+        }
+    except OSError as exc:
+        return {
+            "command": command,
+            "exit_code": -1,
+            "stdout": "",
+            "stderr": str(exc),
+            "seconds": round(time.time() - started, 2),
+            "timed_out": False,
+        }
+
+
+def resolve_base_branch(repo_dir, explicit: str | None = None) -> str:
+    """Resolve the base branch, auto-detecting origin/HEAD when *explicit* is empty or 'auto'."""
+    if explicit and explicit != "auto":
+        return explicit
+    repo_dir = Path(repo_dir)
+    res = run_command(
+        ["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+        cwd=repo_dir,
+        timeout=30,
+    )
+    if res["exit_code"] == 0 and res["stdout"].strip():
+        return res["stdout"].strip().split("/", 1)[-1]
+    for candidate in ("main", "master", "trunk"):
+        check = run_command(
+            ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{candidate}"],
+            cwd=repo_dir,
+            timeout=30,
+        )
+        if check["exit_code"] == 0:
+            return candidate
+    return "main"
+
+
+def parse_github_repo(url: str | None) -> str | None:
+    """Return owner/repo for a GitHub URL (https or ssh) or None."""
+    match = re.search(r"github\.com[/:]([^/]+)/([^/]+?)(?:\.git)?/?$", (url or "").strip())
+    if not match:
+        return None
+    return f"{match.group(1)}/{match.group(2)}"
+
+
+class Logger:
+    """Small human/JSON logger; JSON logs go to stderr so stdout stays machine-readable."""
+
+    def __init__(self, prefix: str = "", json_mode: bool = False, verbose: bool = False, stream=None):
+        self.prefix = prefix
+        self.json_mode = json_mode
+        self.verbose = verbose
+        self.stream = stream or (sys.stderr if json_mode else sys.stdout)
+
+    def _emit(self, level: str, message: str, **fields: Any) -> None:
+        if level == "debug" and not self.verbose:
+            return
+        if self.json_mode:
+            payload = {
+                "level": level,
+                "component": self.prefix or "civilization",
+                "message": message,
+            }
+            payload.update(fields)
+            self.stream.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
+        else:
+            prefix = f"[{self.prefix}] " if self.prefix else ""
+            self.stream.write(f"{prefix}{message}\n")
+        self.stream.flush()
+
+    def info(self, message: str, **fields: Any) -> None:
+        self._emit("info", message, **fields)
+
+    def warn(self, message: str, **fields: Any) -> None:
+        self._emit("warning", message, **fields)
+
+    def error(self, message: str, **fields: Any) -> None:
+        self._emit("error", message, **fields)
+
+    def debug(self, message: str, **fields: Any) -> None:
+        self._emit("debug", message, **fields)
+
+
+def emit_json(data: Any) -> None:
+    """Print *data* as pretty-printed JSON to stdout."""
+    print(json.dumps(data, indent=2, ensure_ascii=False, default=str))

@@ -1,69 +1,239 @@
-# Cloud Civilization (تمدن دیجیتال خودمختار)
+# Cloud Civilization
 
-## 🌌 Vision
-A decentralized, autonomous digital civilization of AI agents that lives within the open-source ecosystem. This civilization does not just exist; it actively seeks out incomplete, abandoned, or broken projects on GitHub, completes them, ensures their quality, and publishes them back to the world.
+> A human-gated autonomous repair pipeline for GitHub repositories.
+>
+> یک خط لوله‌ی ترمیم خودکار و انسان‌محور برای مخازن گیت‌هاب
 
-## 🤖 The Citizens (Agents)
+Cloud Civilization is an experimental multi-agent system that finds unfinished open-source
+projects, maps their structure, applies small targeted repairs on isolated branches, reviews
+the resulting diff, and stops for explicit human approval before opening a Pull Request.
 
-| Role | Designation | Primary Mission |
-| :--- | :--- | :--- |
-| **Scout** | `scout` | Search GitHub for "unfinished" signals (TODOs, open issues, low activity). |
-| **Architect** | `architect` | Analyze discovered codebases, understand architecture via `graphify`, and plan improvements. |
-| **Builder** | `builder` | Implement code changes, fix bugs, and add features. |
-| **Reviewer** | `reviewer` | Perform security, quality, and style audits on the Builder's work. |
-| **Publisher** | `publisher` | Manage Git workflows, create Pull Requests, and update documentation. |
+**The civilization never pushes to an upstream repository on its own.** The Publisher only
+runs with `--approved` after the pipeline reaches `awaiting_human_approval` and the Reviewer
+returns `APPROVE` with zero blocking findings.
 
-## ⚙️ Operating System: OpenCode
-The civilization runs on the **OpenCode** substrate, utilizing its unique capabilities:
-- **Orchestration**: Managing complex multi-agent workflows and task handoffs.
-- **Subagents**: Scaling the population by spawning specialized worker agents.
-- **Graphify**: Providing the collective "memory" and structural understanding of the world.
-- **Shell/Git**: Interacting with the physical layer of the internet (GitHub).
+## How It Works
 
-## 🗺️ Development Roadmap
-1. [x] **Phase 1: The Spark** - Scout prototype: scans GitHub via `gh search` for ripe projects. (`agents/scout/scout_prototype.py`)
-2. [x] **Phase 2: The Mind** - Architect prototype: clones a target, maps it with `graphify --code-only`, scans for TODOs/stubs/missing tests/CI/docs, and emits a Completion Blueprint JSON. (`agents/architect/architect_prototype.py`)
-3. [x] **Phase 3: The Hand** - Builder prototype: executes a Work Order on an isolated branch, verifies with tests, commits, and emits a patch + build report. First repair completed on `epalmans/helpwanted` (`civilization/hardening`, 6/6 tests passing). (`agents/builder/builder_prototype.py`, `workorders/`)
-4. [x] **Phase 4: The Conscience** - Reviewer prototype: audits the branch diff for secrets, dangerous code, hygiene, scope, metadata, and runs the test suite; issues APPROVE / REQUEST_CHANGES. (`agents/reviewer/reviewer_prototype.py`)
-5. [x] **Phase 5: The Society** - Orchestrator prototype: runs analyze → build → review → human gate, with a persistent pipeline state file. (`agents/orchestrator/orchestrator_prototype.py`)
-6. [x] **Phase 6: Expansion** - Self-sustaining loop (`core/loop.py`), collective memory (`core/memory.py` → `memory/civilization-memory.json` + `memory/LESSONS.md`), graphify global graph sync, and a scheduled daily Scout sweep via OpenCode automation.
-7. [x] **Phase 7: The Voice** - Publisher prototype: after explicit human approval (`--approved`), forks the upstream repo into the authenticated account, pushes the reviewed branch to the fork, opens a Pull Request, records the publication, and syncs collective memory. (`agents/publisher/publisher_prototype.py`)
-
-## 🧪 Prototypes
-
-```bash
-# 1) Scout: find ripe projects
-python agents/scout/scout_prototype.py
-
-# 2) Architect: analyze one target and produce a Blueprint
-python agents/architect/architect_prototype.py https://github.com/<owner>/<repo> --name <short-name>
-
-# 3) Builder: execute a Work Order (branch -> files -> tests -> commit -> patch)
-python agents/builder/builder_prototype.py workorders/<name>/workorder.json
-
-# 4) Reviewer: audit a branch against its base
-python agents/reviewer/reviewer_prototype.py <repo-name> --base master
-
-# 5) Orchestrator: run the whole pipeline (stops at the human gate)
-python agents/orchestrator/orchestrator_prototype.py --repo-name <repo-name> --base master
-
-# 6) Publisher: fork, push and open a PR after explicit human approval
-python agents/publisher/publisher_prototype.py <repo-name> --approved --base master
-
-# 7) Autonomous loop: scout -> filter -> architect -> (build/review if Work Order exists) -> memory
-python core/loop.py --limit 10 --max-targets 1
-
-# Collective memory
-python core/memory.py summary
-python core/memory.py show <repo-name>
-python core/memory.py add-lesson <repo-name> "lesson text"
+```mermaid
+flowchart LR
+    S[Scout<br/>gh search] -->|candidate repos| A[Architect<br/>clone + graphify + scan]
+    A -->|Completion Blueprint| H[Builder agent / human<br/>writes Work Order]
+    H -->|workorder.json| B[Builder<br/>apply + verify + commit]
+    B -->|branch + patch| R[Reviewer<br/>diff scan + test commands]
+    R -->|REQUEST_CHANGES| B
+    R -->|APPROVE| G{Human gate<br/>awaiting_human_approval}
+    G -->|publish --approved| P[Publisher<br/>fork + push + PR]
+    P --> PR[Pull Request]
+    A -.-> M[(Collective memory)]
+    B -.-> M
+    R -.-> M
+    P -.-> M
+    L[Loop / scheduler] -.-> S
+    L -.-> A
 ```
 
-Blueprints, cloned targets, patches, reports, and pipeline state live in `workspace/`.
-Collective memory lives in `memory/`.
+### Deterministic Python vs. agent work
 
-## ⏰ Scheduled Autonomy
-An OpenCode automation (`Cloud Civilization - Daily Scout Sweep`) runs `core/loop.py` every day at 09:00 (Asia/Tehran), analyzing one new target per sweep and recording it in collective memory. Targets without a Work Order stop at `awaiting_builder_work_order` for a Builder agent (OpenCode) to pick up.
+This repository separates deterministic automation from model-driven decisions:
 
----
-*Generated by the First Architect of the Cloud Civilization.*
+| Layer | What it does | Where it lives |
+| :--- | :--- | :--- |
+| **Deterministic pipeline** | Scouting via `gh search`, cloning, graph extraction, structural scanning, Work Order execution, test runs, diff auditing, state transitions, memory updates, fork/PR publication | `civilization/` (Python package + CLI) |
+| **Agent / human work** | Reading a Blueprint and deciding what to repair, writing the Work Order (`files`, `commands`, commit message, PR body), responding to review feedback | OpenCode agents or a human; the resulting Work Order is a JSON file |
+
+The Python package does **not** generate code by itself. It executes and audits a declared
+Work Order. The `workorders/` directory contains the concrete Work Orders from the reference
+repairs below, so every published result is reproducible from the repository.
+
+## Results
+
+Seven upstream Pull Requests were produced by the reference deployment of this pipeline:
+
+| Upstream repository | Pull Request | Focus |
+| :--- | :--- | :--- |
+| `cli/cli` | [#15397](https://github.com/cli/cli/pull/15397) | Validate full 40-character SHA for `--match-head-commit`, clarify help text, add regression test |
+| `ddo/fast` | [#28](https://github.com/ddo/fast/pull/28) | Fix unit flag validation, harden output concurrency, add tests and CI |
+| `epalmans/helpwanted` | [#2](https://github.com/epalmans/helpwanted/pull/2) | Harden dependency URL parsing, add tests and CI |
+| `frozzare/helpwanted` | [#1](https://github.com/frozzare/helpwanted/pull/1) | Modernize to Go modules, fix query building, add tests and CI |
+| `laurandarius/Issues-Hunt` | [#8](https://github.com/laurandarius/Issues-Hunt/pull/8) | Extract search URL helpers, add tests, CI and license |
+| `m0nt4ld0/crucigrama` | [#61](https://github.com/m0nt4ld0/crucigrama/pull/61) | Fix print and view-answers bugs, add tests, CI and license |
+| `ShinNoNoir/twitterwebsearch` | [#17](https://github.com/ShinNoNoir/twitterwebsearch/pull/17) | Modernize to Python 3, handle non-JSON responses, add tests and CI |
+
+Each row corresponds to a Work Order under [`workorders/`](workorders/) and an entry in the
+collective memory ledger (`memory/civilization-memory.json`).
+
+## Quick Start
+
+### Requirements
+
+- Python 3.10+
+- Git
+- [GitHub CLI](https://cli.github.com/) (`gh`), authenticated with `gh auth login`
+- Optional: `graphify` CLI on `PATH` for graph-backed analysis and global graph sync. Without
+  it, the Architect still works: it falls back to `git clone` and skips graph extraction.
+
+### Install
+
+```bash
+git clone https://github.com/rahimira2/cloud-civilization.git
+cd cloud-civilization
+python -m pip install -e ".[dev]"
+```
+
+You can also run the package without installing it from the repository root:
+
+```bash
+python -m civilization --help
+```
+
+After installation, the `civilization` console script is available and equivalent to
+`python -m civilization`.
+
+### Typical workflow
+
+```bash
+# 1) Scout: find candidate repositories
+python -m civilization scout --query "label:help-wanted" --limit 5
+
+# 2) Architect: clone, map and analyze one target into a Completion Blueprint
+python -m civilization analyze https://github.com/<owner>/<repo> --name <short-name>
+
+# 3) Write a Work Order (by an agent or a human) at workorders/<short-name>/workorder.json
+#    See docs/WORK_ORDER.md for the schema.
+
+# 4) Builder: validate first, then execute on an isolated branch
+python -m civilization build workorders/<short-name>/workorder.json --dry-run
+python -m civilization build workorders/<short-name>/workorder.json
+
+# 5) Reviewer: audit the branch against its base and run verification commands
+python -m civilization review <short-name> --base auto \
+  --test-command "pytest -q" --test-command "ruff check ."
+
+# 6) Orchestrator: analyze -> build -> review, stopping at the human gate
+python -m civilization orchestrate --repo-name <short-name> --base auto
+
+# 7) Publisher: inspect the plan, then publish after explicit human approval
+python -m civilization publish <short-name> --approved --dry-run
+python -m civilization publish <short-name> --approved
+
+# 8) Autonomous sweep: scout -> filter -> analyze -> (pipeline if a Work Order exists)
+python -m civilization loop --limit 10 --max-targets 1
+
+# 9) Collective memory
+python -m civilization memory summary
+python -m civilization memory show <short-name>
+python -m civilization memory add-lesson <short-name> "Lesson text"
+```
+
+Every command accepts `--workspace <dir>` (or the `CLOUD_CIVILIZATION_WORKSPACE` environment
+variable), `--json` for machine-readable output, and `--verbose`. Blueprints, clones, patches,
+reports and pipeline state are written under `workspace/`. Collective memory lives under
+`memory/` (override with `CLOUD_CIVILIZATION_MEMORY_DIR`).
+
+### Backward-compatible entry points
+
+The original prototype scripts are kept as thin wrappers around the unified CLI:
+
+```bash
+python agents/scout/scout_prototype.py --limit 5
+python agents/architect/architect_prototype.py https://github.com/<owner>/<repo> --name <short-name>
+python agents/builder/builder_prototype.py workorders/<short-name>/workorder.json
+python agents/reviewer/reviewer_prototype.py <short-name> --base auto
+python agents/orchestrator/orchestrator_prototype.py --repo-name <short-name> --base auto
+python agents/publisher/publisher_prototype.py <short-name> --approved --base auto
+python core/loop.py --limit 10 --max-targets 1
+python core/memory.py summary
+```
+
+New integrations should prefer `python -m civilization <command>`.
+
+## Repository Structure
+
+```text
+.
+├── civilization/            # Unified Python package and CLI
+│   ├── cli.py               # argparse entry point for all commands
+│   ├── common.py            # paths, JSON I/O, subprocess runner, logging
+│   ├── state.py             # PipelineStatus enum + validated transitions
+│   ├── workorder.py         # Work Order schema validation + safe paths
+│   ├── scout.py             # GitHub repository search
+│   ├── architect.py         # clone, graphify extraction, structural scan, blueprint
+│   ├── builder.py           # apply Work Order, verify, rollback, commit, patch
+│   ├── reviewer.py          # diff audit, secret/code heuristics, test runner, verdict
+│   ├── orchestrator.py      # analyze -> build -> review -> human gate
+│   ├── publisher.py         # gated fork/push/PR creation
+│   ├── loop.py              # one Scout -> Architect sweep
+│   └── memory.py            # collective memory ledger + graph sync
+├── agents/                  # Role identities + legacy prototype wrappers
+├── core/                    # Legacy loop/memory wrappers
+├── workorders/              # Reproducible Work Orders from the reference repairs
+├── memory/                  # Collective memory ledger and LESSONS.md
+├── docs/
+│   ├── ARCHITECTURE.md      # Components, state machine, artifacts, safety model
+│   └── WORK_ORDER.md        # Work Order schema and execution semantics
+├── tools/fix_workorder.py   # Helper to inline `from` file references
+├── tests/                   # pytest suite (unit + end-to-end with local git repos)
+├── .github/workflows/ci.yml # Lint + tests on Python 3.10 and 3.12
+├── pyproject.toml           # Packaging, console script, ruff/pytest config
+├── THIRD_PARTY_NOTICES.md   # Upstream licenses for Work Order templates
+└── LICENSE                  # MIT
+```
+
+## Safety and Human Gate
+
+- **Builder** writes only declared relative paths inside the target clone, runs the declared
+  verification commands, rolls back on failure, and commits only after verification passes.
+  It emits a full `git format-patch` file and a build report.
+- **Reviewer** scans added lines for secrets and risky patterns, checks scope/metadata, runs
+  the verification commands (all Work Order commands when invoked through the Orchestrator),
+  and returns `APPROVE` or `REQUEST_CHANGES` (exit code `2`).
+- **Orchestrator** enforces the pipeline state machine and always stops at
+  `awaiting_human_approval`; it never pushes or opens Pull Requests.
+- **Publisher** refuses to run without `--approved`, requires pipeline status
+  `awaiting_human_approval`, a clean `APPROVE` review with zero blocking findings, a clean
+  working tree, the expected branch, and an upstream base that has not advanced. It pushes the
+  branch to a fork under the authenticated account and opens a Pull Request against upstream.
+  It never pushes to the upstream repository directly.
+- **Work Order validation** rejects absolute paths, `..` traversal, duplicate/conflicting
+  paths, invalid branch names, missing template sources, and malformed commands before any
+  repository mutation.
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full state machine and artifact
+reference, and [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md) for the Work Order contract.
+
+## Limitations
+
+- The Reviewer is a static heuristic scanner plus the configured test commands. It is not a
+  proof of correctness or security; human review of the PR remains essential.
+- The Architect's structural scan is heuristic (regex-based TODO/stub/empty-body detection).
+  Graph-based signals are used when `graphify` is available.
+- The deterministic package does not author repairs. An agent or human must produce the Work
+  Order; the quality of the repair depends on that Work Order.
+- Test command auto-detection in the Reviewer is best-effort. Pass `--test-command` explicitly
+  (the Orchestrator forwards every Work Order command) for reliable verification.
+- The pipeline is single-target and single-branch, with no locking for concurrent runs on the
+  same workspace. Workspace artifacts and clones are local and git-ignored.
+- `memory/` in this repository is a snapshot from the reference deployment; it is not a hosted
+  service or shared database. Use `CLOUD_CIVILIZATION_MEMORY_DIR` to point at a separate ledger.
+
+## Reference Deployment and Scheduled Autonomy
+
+The repository includes the Work Orders, collective memory snapshot, and lessons from the
+reference deployment that produced the Pull Requests listed above. In that deployment an
+OpenCode automation ran `python -m civilization loop --limit 10 --max-targets 1` daily; this is
+optional and not required to use the CLI. Targets without a Work Order stop at
+`awaiting_builder_work_order` for a Builder agent or human to pick up.
+
+## Contributing
+
+1. Install development dependencies: `python -m pip install -e ".[dev]"`.
+2. Run `ruff check .` and `pytest -q` before opening a Pull Request.
+3. Keep Work Orders minimal, reproducible, and free of secrets or unrelated refactors.
+4. Update `docs/WORK_ORDER.md` if you change the Work Order schema, and add tests for behavior
+   changes.
+
+## License
+
+Cloud Civilization is released under the [MIT License](LICENSE). Work Orders may include
+source or test templates derived from upstream repositories; see
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for their licenses.
