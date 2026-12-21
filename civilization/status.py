@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 
+from . import focus as focus_module
 from . import memory
 from .common import (
     CivilizationError,
@@ -120,6 +121,7 @@ def collect_status(workspace=None, memory_dir=None, repo_name: str | None = None
 
     return {
         "workspace": relpath(workspace),
+        "focus": focus_module.get_focus(workspace=workspace),
         "count": len(targets),
         "targets": targets,
     }
@@ -137,6 +139,8 @@ def run_status(
     report = collect_status(workspace=workspace, memory_dir=memory_dir, repo_name=repo_name)
     logger.info("=== Cloud Civilization - Status ===")
     logger.info(f"Workspace: {report['workspace']}")
+    if report.get("focus"):
+        logger.info(f"Focus    : {focus_module.describe(report['focus'])}")
     logger.info(f"Targets  : {report['count']}")
     if not report["targets"]:
         logger.info("No targets found in the workspace or memory.")

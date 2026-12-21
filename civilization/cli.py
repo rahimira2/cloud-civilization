@@ -20,6 +20,7 @@ from . import (
     scout,
     status,
 )
+from . import focus as focus_module
 from .common import CivilizationError, Logger, emit_json
 
 
@@ -282,6 +283,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-targets", type=int, default=1, help="How many new targets to analyze per sweep")
     p.add_argument("--max-size-kb", type=int, default=15000, help="Skip repositories larger than this (KB)")
     p.add_argument("--query", default=scout.DEFAULT_QUERY, help="GitHub repository search query")
+    p.add_argument(
+        "--only",
+        metavar="REPO",
+        help="Focus this sweep on one project (GitHub URL, owner/repo, or workspace target name)",
+    )
+    p.add_argument(
+        "--no-focus",
+        action="store_true",
+        help="Ignore the saved project focus and run a normal Scout sweep",
+    )
+
+    p = sub.add_parser("focus", help="Restrict autonomous loop sweeps to one specific project")
+    _add_common_flags(p, suppress=True)
+    p.add_argument(
+        "target",
+        nargs="?",
+        help="GitHub URL, owner/repo, or workspace target name (omit to show current focus)",
+    )
+    p.add_argument("--name", help="Workspace target directory name (default: owner-repo)")
+    p.add_argument("--clear", action="store_true", help="Clear the focused project")
 
     p = sub.add_parser("memory", help="Inspect or update the collective memory")
     _add_common_flags(p, suppress=True)
@@ -545,12 +566,48 @@ def _cmd_loop(args, logger: Logger) -> int:
         max_targets=args.max_targets,
         max_size_kb=args.max_size_kb,
         query=args.query,
+        only=args.only,
+        use_focus=not args.no_focus,
         workspace=args.workspace,
         logger=logger,
     )
     if args.json:
         emit_json(sweep)
     return code
+
+
+def _cmd_focus(args, logger: Logger) -> int:
+    if args.clear:
+        if args.target:
+            raise CivilizationError("focus --clear does not take a target")
+        cleared = focus_module.clear_focus(workspace=args.workspace)
+        if args.json:
+            emit_json({"status": "ok", "action": "cleared", "cleared": cleared, "focus": None})
+        elif cleared:
+            logger.info("Focus cleared. Loop sweeps will scan GitHub normally again.")
+        else:
+            logger.info("No focus was set.")
+        return 0
+
+    if args.target:
+        record = focus_module.set_focus(
+            args.target, name=args.name, workspace=args.workspace, logger=logger
+        )
+        logger.info("Loop sweeps will only process this project.")
+        if args.json:
+            emit_json({"status": "ok", "action": "set", "focus": record})
+        return 0
+
+    if args.name:
+        raise CivilizationError("focus --name requires a target")
+    record = focus_module.get_focus(workspace=args.workspace)
+    if args.json:
+        emit_json({"status": "ok", "action": "show", "focus": record})
+    elif record:
+        logger.info(f"Focus: {focus_module.describe(record)}")
+    else:
+        logger.info("No focus set. Loop sweeps scan GitHub normally.")
+    return 0
 
 
 def _cmd_memory(args, logger: Logger) -> int:
@@ -690,6 +747,7 @@ def main(argv: list[str] | None = None) -> int:
         "feedback": "PUBLISHER",
         "report": "REPORT",
         "loop": "LOOP",
+        "focus": "FOCUS",
         "memory": "MEMORY",
         "doctor": "DOCTOR",
         "status": "STATUS",
@@ -710,6 +768,7 @@ def main(argv: list[str] | None = None) -> int:
         "feedback": _cmd_feedback,
         "report": _cmd_report,
         "loop": _cmd_loop,
+        "focus": _cmd_focus,
         "memory": _cmd_memory,
         "doctor": _cmd_doctor,
         "status": _cmd_status,

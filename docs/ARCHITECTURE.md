@@ -15,6 +15,7 @@ flowchart TD
     CLI --> Orchestrator
     CLI --> Publisher
     CLI --> Loop
+    CLI --> Focus["focus.py<br/>saved single-project focus"]
     CLI --> Memory
     CLI --> Doctor["doctor.py<br/>toolchain + auth checks"]
     CLI --> Status["status.py<br/>workspace overview + watch"]
@@ -23,6 +24,8 @@ flowchart TD
     CLI --> Report["report.py<br/>HTML report + dashboard"]
 
     Scout["scout.py<br/>gh search"] -->|candidate repos| Loop
+    Focus -->|saved focus / --only| Loop
+    Focus --> Status
     Loop -->|analyze subprocess| Architect
     Loop --> Memory
 
@@ -68,10 +71,11 @@ flowchart TD
 | `civilization/drafter.py` | Draft Work Order skeleton (`files: []`, `commands: []`, `draft: true`) + Markdown context pack from a Blueprint, lessons and PR feedback |
 | `civilization/report.py` | Escaped static HTML target report (`<repo>-report.html`) and workspace `dashboard.html` |
 | `civilization/notify.py` | Optional webhook / Telegram delivery on terminal pipeline status and publish; never raises |
-| `civilization/loop.py` | One Scout -> filter -> Architect sweep (and optional pipeline for targets with a Work Order) |
+| `civilization/focus.py` | Persisted single-project focus (`workspace/focus.json`): target normalization, validation, set/show/clear helpers |
+| `civilization/loop.py` | One Scout -> filter -> Architect sweep, or a focused-project sweep that skips Scout and processes only the selected repository (and its pipeline when a Work Order exists) |
 | `civilization/memory.py` | Collective memory ledger, per-target artifact sync, categorized/language-tagged lessons, search and relevance ranking, optional graphify global graph mirror |
 | `civilization/doctor.py` | Environment diagnostics: Python, git, gh, gh auth, graphify, optional container engine, workspace, memory, Work Orders |
-| `civilization/status.py` | Collect and print pipeline/build/review/publish status and next actions per target; `--watch` refresh, `--dashboard` HTML |
+| `civilization/status.py` | Collect and print pipeline/build/review/publish status, active focus, and next actions per target; `--watch` refresh, `--dashboard` HTML |
 
 ## Pipeline State Machine
 
@@ -122,6 +126,26 @@ Setting the same status again is treated as idempotent. Any other transition rai
 
 The Orchestrator exits `0` only when the pipeline reaches `awaiting_human_approval`; all other
 outcomes exit `1`.
+
+### Focus mode
+
+- `focus <target>` resolves a GitHub URL, `owner/repo`, or an existing workspace target name
+  (using its blueprint/pipeline `repo_url`) and writes `workspace/focus.json` with `repo_name`,
+  `repo_url`, `full_name`, and `created_at`. URL forms normalize to `https://github.com/<owner>/<repo>`
+  and default target name `<owner>-<repo>`. `focus` shows the active focus and `focus --clear`
+  removes it; malformed or corrupt focus files fail loudly.
+- When focus is set, `loop` logs the focus, skips Scout entirely, and feeds that one repository
+  (as an in-memory candidate, without an `isArchived`/size/known-repo filter) into the normal
+  Architect step, then runs the full pipeline if `workorders/<name>/workorder.json` exists or
+  records `awaiting_builder_work_order` otherwise. A focused repository is intentionally
+  reprocessed on every sweep.
+- `loop --only <target>` sets an unsaved one-sweep override (without overwriting `focus.json`).
+  `loop --no-focus` ignores the saved focus for that sweep and runs normal GitHub discovery.
+  `loop --max-targets` still caps how many candidates are processed in a normal sweep; because
+  focus yields a single candidate it always gets processed when `max_targets >= 1`.
+- `status` prints `Focus    : <label> (target: <name>)` and includes `focus` in its JSON;
+  `dashboard.html` shows the active focus next to the target count. Focus never bypasses any
+  Builder/Reviewer/Publisher gate.
 
 ### Locks, resume and cleanup
 
@@ -174,7 +198,8 @@ All generated state lives under the workspace (default: `<repo>/workspace`, or t
 | `<name>-pr-body.md` | Publisher | PR body written when creating a PR (or updating an existing open PR) |
 | `.locks/<name>.lock` | Lock | Active per-target pipeline lock (pid, token, command, acquired_at) |
 | `.sandbox/<name>/` | Builder / Reviewer | Isolated `home/`, `tmp/`, `cache/`, and Go cache directories used when `--sandbox` is enabled |
-| `last-sweep.json` | Loop | Last Scout sweep summary and selected targets |
+| `focus.json` | Focus (`focus <target>`) | Active single-project focus: `repo_name`, `repo_url`, `full_name`, `created_at` |
+| `last-sweep.json` | Loop | Last Scout or focused sweep summary (`focus`, `candidates_seen`, `fresh_candidates`, `selected`) |
 
 Reports store repository-relative paths via `relpath()` where possible so they remain portable.
 
@@ -296,7 +321,7 @@ against their targets.
 
 | Command | Exit codes |
 | :--- | :--- |
-| `scout`, `analyze`, `loop`, `status` | `0` on success (Scout failures are logged and return an empty result); `1` on unexpected user-facing error |
+| `scout`, `analyze`, `loop`, `status`, `focus` | `0` on success (Scout failures are logged and return an empty result); `1` on unexpected user-facing error or invalid focus file |
 | `doctor` | `0` when all required checks pass (warnings/degraded allowed); `1` when a required check fails |
 | `build` | `0` for `committed`, `no_changes`, or `dry_run`; `1` for validation, sandbox/container policy, runtime, size/binary or verification failures |
 | `review` | `0` for `APPROVE`; `2` for `REQUEST_CHANGES`; `1` for fatal errors or sandbox/container policy rejection |
@@ -324,5 +349,6 @@ so stdout stays machine-readable. User-facing errors are reported as
   `civilization/followup-*` when `changes_requested` is true), and `draft --no-feedback`
   excludes it.
 - **Scheduling**: run `python -m civilization loop` from cron, Task Scheduler, or an agent
-  automation; use `--workspace` to isolate runs. Notifications let you watch `status --watch`
-  or receive webhook/Telegram pushes instead of polling.
+  automation; use `--workspace` to isolate runs. Pin the loop to one repository with
+  `python -m civilization focus <target>` (or a one-off `loop --only <target>`). Notifications
+  let you watch `status --watch` or receive webhook/Telegram pushes instead of polling.

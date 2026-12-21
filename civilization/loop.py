@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 
+from . import focus as focus_module
 from . import memory, scout
 from .common import (
     ROOT,
@@ -25,6 +26,8 @@ def run_loop(
     max_targets: int = 1,
     max_size_kb: int = 15000,
     query: str = scout.DEFAULT_QUERY,
+    only: str | None = None,
+    use_focus: bool = True,
     workspace=None,
     memory_dir=None,
     logger: Logger | None = None,
@@ -33,6 +36,18 @@ def run_loop(
     workspace = resolve_workspace(workspace)
     logger = logger or Logger(prefix="LOOP")
     workspace.mkdir(parents=True, exist_ok=True)
+
+    active_focus = None
+    if only:
+        active_focus = focus_module.build_focus(only, workspace=workspace)
+        logger.info(f"Focus override: {focus_module.describe(active_focus)}")
+    elif use_focus:
+        active_focus = focus_module.get_focus(workspace=workspace)
+        if active_focus:
+            logger.info(
+                f"Focus mode: {focus_module.describe(active_focus)} "
+                "(use --no-focus to scan GitHub normally)"
+            )
 
     data = memory.load(memory_dir)
     known_urls = {
@@ -44,31 +59,48 @@ def run_loop(
 
     started_at = now()
     logger.info(f"Sweep started at {started_at}")
-    logger.info(f"Scout query: {query} (limit {limit})")
-    candidates = scout.scout_search(query, limit, logger=logger)
-    logger.info(f"Scout returned {len(candidates)} repositories")
+    if active_focus:
+        full_name = active_focus.get("full_name") or active_focus["repo_name"]
+        logger.info(f"Scout skipped; focused on {full_name} ({active_focus['repo_name']})")
+        candidates = [
+            {
+                "fullName": full_name,
+                "url": active_focus["repo_url"],
+                "isArchived": False,
+                "size": 0,
+                "language": None,
+                "stargazersCount": None,
+                "_focus_name": active_focus["repo_name"],
+            }
+        ]
+        fresh = list(candidates)
+    else:
+        logger.info(f"Scout query: {query} (limit {limit})")
+        candidates = scout.scout_search(query, limit, logger=logger)
+        logger.info(f"Scout returned {len(candidates)} repositories")
 
-    fresh = []
-    for repo in candidates:
-        url = (repo.get("url") or "").rstrip("/")
-        full_name = repo.get("fullName") or ""
-        name = full_name.replace("/", "-")
-        if not url or not full_name:
-            continue
-        if repo.get("isArchived"):
-            continue
-        if url.lower() in known_urls or name in known_names:
-            continue
-        if (repo.get("size") or 0) > max_size_kb:
-            continue
-        fresh.append(repo)
+        fresh = []
+        for repo in candidates:
+            url = (repo.get("url") or "").rstrip("/")
+            full_name = repo.get("fullName") or ""
+            name = full_name.replace("/", "-")
+            if not url or not full_name:
+                continue
+            if repo.get("isArchived"):
+                continue
+            if url.lower() in known_urls or name in known_names:
+                continue
+            if (repo.get("size") or 0) > max_size_kb:
+                continue
+            fresh.append(repo)
 
-    # Prefer small, manageable repositories first
-    fresh.sort(key=lambda repo: repo.get("size") or 0)
+        # Prefer small, manageable repositories first
+        fresh.sort(key=lambda repo: repo.get("size") or 0)
 
     sweep = {
         "started_at": started_at,
-        "query": query,
+        "query": query if not active_focus else None,
+        "focus": focus_module.view(active_focus),
         "candidates_seen": len(candidates),
         "fresh_candidates": [
             {
@@ -107,7 +139,7 @@ def run_loop(
             break
         full_name = repo.get("fullName")
         url = repo.get("url")
-        name = full_name.replace("/", "-")
+        name = repo.get("_focus_name") or full_name.replace("/", "-")
         logger.info(f"Architect -> {full_name} ({name})")
 
         result = run_command(

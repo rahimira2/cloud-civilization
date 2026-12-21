@@ -269,6 +269,11 @@ def render_dashboard(workspace=None, memory_dir=None) -> str:
         if rows
         else '<div class="card"><p class="muted">No targets found in the workspace or memory.</p></div>'
     )
+    focus_value = data.get("focus")
+    focus_html = ""
+    if isinstance(focus_value, dict):
+        focus_label = focus_value.get("full_name") or focus_value.get("repo_name") or "?"
+        focus_html = f" &middot; focus: <strong>{escape(str(focus_label))}</strong>"
     return "\n".join(
         [
             "<!doctype html>",
@@ -281,7 +286,7 @@ def render_dashboard(workspace=None, memory_dir=None) -> str:
             "</head>",
             "<body><main>",
             "<h1>Cloud Civilization dashboard</h1>",
-            f'<p class="muted">Generated {escape(now())} &middot; {len(data["targets"])} target(s)</p>',
+            f'<p class="muted">Generated {escape(now())} &middot; {len(data["targets"])} target(s){focus_html}</p>',
             table,
             "</main></body></html>",
             "",

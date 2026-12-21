@@ -46,10 +46,11 @@ Work Order, and `draft` can derive a skeleton plus context pack to speed up auth
 `workorders/` directory contains the concrete Work Orders from the reference repairs below, so
 every published result is reproducible from the repository.
 
-Current release: **v0.4.0** — adds the draft assistant, workspace locks/resume/cleanup, deeper
-review scanning with protected-path and size/binary guards, optional Docker/Podman container
-sandbox, categorised/searchable lessons, PR feedback loop, HTML reports/dashboard, watch mode,
-and optional webhook/Telegram notifications.
+Current release: **v0.5.0** — adds project focus mode (`focus`, `loop --only`, `loop --no-focus`),
+building on v0.4.0's draft assistant, workspace locks/resume/cleanup, deeper review scanning with
+protected-path and size/binary guards, optional Docker/Podman container sandbox,
+categorised/searchable lessons, PR feedback loop, HTML reports/dashboard, watch mode, and
+optional webhook/Telegram notifications.
 
 ## Results
 
@@ -156,6 +157,14 @@ python -m civilization cleanup               # clean everything in the workspace
 # 9) Autonomous sweep: scout -> filter -> analyze -> (pipeline if a Work Order exists)
 python -m civilization loop --limit 10 --max-targets 1
 
+#    Focus the loop on one specific project (persisted in workspace/focus.json)
+python -m civilization focus https://github.com/<owner>/<repo>
+python -m civilization focus                     # show active focus
+python -m civilization focus --clear             # return to normal GitHub discovery
+python -m civilization loop                      # skips Scout; only processes the focused repo
+python -m civilization loop --only owner/repo    # one-off focus without saving it
+python -m civilization loop --no-focus           # ignore saved focus for this sweep
+
 # 10) Collective memory
 python -m civilization memory summary
 python -m civilization memory show <short-name>
@@ -227,7 +236,8 @@ New integrations should prefer `python -m civilization <command>`.
 │   ├── drafter.py           # Work Order draft skeleton + context pack from a blueprint
 │   ├── report.py            # static escaped HTML target reports + workspace dashboard
 │   ├── notify.py            # optional webhook / Telegram notifications
-│   ├── loop.py              # one Scout -> Architect sweep
+│   ├── focus.py             # persisted single-project focus + loop override
+│   ├── loop.py              # one Scout -> Architect sweep (or focused-project sweep)
 │   ├── memory.py            # collective memory ledger, lesson categories/search, graph sync
 │   ├── doctor.py            # local toolchain/auth/workspace diagnostics
 │   └── status.py            # workspace-wide status overview, watch mode, dashboard
@@ -294,6 +304,14 @@ New integrations should prefer `python -m civilization <command>`.
   optional Docker/Podman, workspace writability, collective memory, and Work Order validity.
   **Status** summarizes pipeline/build/review/PR state and the next action per target, with
   optional `--watch` refresh and HTML `--dashboard`.
+- **Focus mode** (`focus <target>`, persisted in `workspace/focus.json`) makes `loop` skip
+  Scout and process only that one project: each sweep re-runs Architect and launches the full
+  pipeline if `workorders/<name>/workorder.json` exists, otherwise it stops at
+  `awaiting_builder_work_order`. Targets can be a GitHub URL, `owner/repo`, or an existing
+  workspace target name. `loop --only <target>` overrides for one sweep, `loop --no-focus`
+  ignores the saved focus, and `status`/dashboard display the active focus. Focus bypasses the
+  normal archived/size/known-repo and `--max-targets` discovery filters but never bypasses the
+  human approval gate before publishing.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full state machine and artifact
 reference, and [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md) for the Work Order contract.
@@ -321,6 +339,9 @@ reference, and [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md) for the Work Order con
 - The pipeline is single-target and single-branch. Per-target locks prevent concurrent runs
   on the same target, but distinct targets share one workspace and the global memory ledger.
   Workspace artifacts and clones are local and git-ignored.
+- Focus mode pins `loop` to one repository at a time; run separate workspaces (or `--only` /
+  `focus --clear`) to process multiple repositories. A focused target is reprocessed on every
+  sweep by design.
 - Container sandbox tests run only if Docker or Podman is installed; when neither is present
   `doctor` warns and container runs fail closed.
 - `memory/` in this repository is a snapshot from the reference deployment; it is not a hosted
@@ -333,8 +354,10 @@ reference, and [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md) for the Work Order con
 The repository includes the Work Orders, collective memory snapshot, and lessons from the
 reference deployment that produced the Pull Requests listed above. In that deployment an
 OpenCode automation ran `python -m civilization loop --limit 10 --max-targets 1` daily; this is
-optional and not required to use the CLI. Targets without a Work Order stop at
-`awaiting_builder_work_order` for a Builder agent or human to pick up.
+optional and not required to use the CLI. To keep autonomy pinned to one project, run
+`python -m civilization focus <target>` and schedule `python -m civilization loop` instead.
+Targets without a Work Order stop at `awaiting_builder_work_order` for a Builder agent or human
+to pick up.
 
 ## Contributing
 
