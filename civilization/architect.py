@@ -7,6 +7,7 @@ import os
 import re
 from pathlib import Path
 
+from . import memory
 from .common import (
     CivilizationError,
     Logger,
@@ -187,7 +188,7 @@ def scan_files(repo_dir) -> dict:
     return stats
 
 
-def build_blueprint(repo_url, repo_dir, stats, graph_path) -> dict:
+def build_blueprint(repo_url, repo_dir, stats, graph_path, lessons: list[dict] | None = None) -> dict:
     """Synthesize findings into a Completion Blueprint."""
     gaps = []
     steps = []
@@ -347,6 +348,7 @@ def build_blueprint(repo_url, repo_dir, stats, graph_path) -> dict:
             "not_implemented_sample": stats["not_implemented"][:20],
             "empty_functions_sample": stats["empty_functions"][:20],
         },
+        "relevant_lessons": lessons or [],
     }
 
 
@@ -364,6 +366,36 @@ def analyze(repo_url: str, name: str | None = None, workspace=None, logger: Logg
     stats = scan_files(repo_dir)
     blueprint = build_blueprint(repo_url, repo_dir, stats, graph_path)
 
+    languages = []
+    for ext in stats.get("languages", {}):
+        language = memory.language_from_path(f"file{ext}")
+        if language and language not in languages:
+            languages.append(language)
+    gap_categories = []
+    for gap in blueprint.get("identified_gaps", []):
+        mapping = {"test": "tests", "infrastructure": "ci", "bug": "tests", "documentation": "docs"}
+        category = mapping.get(gap.get("type"))
+        if category and category not in gap_categories:
+            gap_categories.append(category)
+    lesson_context = " ".join(
+        [
+            blueprint.get("analysis_summary", ""),
+            *(gap.get("description", "") for gap in blueprint.get("identified_gaps", [])),
+            *blueprint.get("proposed_steps", []),
+        ]
+    )
+    try:
+        blueprint["relevant_lessons"] = memory.relevant_lessons(
+            name,
+            text=lesson_context,
+            languages=languages,
+            categories=gap_categories,
+            limit=5,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warn(f"could not load relevant lessons: {exc}")
+        blueprint["relevant_lessons"] = []
+
     out_path = workspace / f"{name}-blueprint.json"
     write_json(out_path, blueprint)
 
@@ -371,6 +403,8 @@ def analyze(repo_url: str, name: str | None = None, workspace=None, logger: Logg
     logger.info(f"Target : {blueprint['target_repo']}")
     logger.info(f"Summary: {blueprint['analysis_summary']}")
     logger.info(f"Gaps   : {len(blueprint['identified_gaps'])}")
+    if blueprint.get("relevant_lessons"):
+        logger.info(f"Relevant lessons: {len(blueprint['relevant_lessons'])}")
     for gap in blueprint["identified_gaps"]:
         logger.info(f"  - [{gap['type']}/{gap['complexity']}] {gap['description']}")
     logger.info("Steps:")

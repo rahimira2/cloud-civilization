@@ -33,7 +33,7 @@ def test_doctor_all_ok(tmp_path):
     )
     assert code == 0
     assert report["status"] == "ok"
-    assert report["version"] == "0.3.0"
+    assert report["version"] == "0.4.0"
     checks = {check["name"]: check for check in report["checks"]}
     assert checks["python"]["status"] == "ok"
     assert checks["git"]["status"] == "ok"
@@ -57,6 +57,36 @@ def test_doctor_missing_gh_fails(tmp_path):
     assert checks["gh"]["status"] == "fail"
     assert checks["gh-auth"]["status"] == "fail"
     assert checks["graphify"]["status"] == "warn"
+
+
+def test_doctor_container_engine_detection(tmp_path):
+    def which_for(mapping):
+        return lambda name: mapping.get(name)
+
+    code, report = doctor.run_doctor(
+        workspace=tmp_path / "ws1",
+        logger=Logger(prefix="DOCTOR", stream=io.StringIO()),
+        runner=ok_runner,
+        which=which_for({"graphify": "/usr/bin/graphify", "docker": "/usr/bin/docker"}),
+    )
+    assert code == 0
+    assert report["status"] == "ok"
+    checks = {check["name"]: check for check in report["checks"]}
+    assert checks["container"]["status"] == "ok"
+    assert checks["container"]["required"] is False
+    assert "docker" in checks["container"]["detail"]
+
+    code, report = doctor.run_doctor(
+        workspace=tmp_path / "ws2",
+        logger=Logger(prefix="DOCTOR", stream=io.StringIO()),
+        runner=ok_runner,
+        which=which_for({"graphify": "/usr/bin/graphify"}),
+    )
+    assert code == 0
+    assert report["status"] == "degraded"
+    checks = {check["name"]: check for check in report["checks"]}
+    assert checks["container"]["status"] == "warn"
+    assert checks["container"]["required"] is False
 
 
 def test_doctor_optional_graphify_and_memory_warnings(tmp_path):

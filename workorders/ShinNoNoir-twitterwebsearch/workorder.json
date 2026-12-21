@@ -1,4 +1,5 @@
 {
+  "allow_protected_files": true,
   "repo_name": "ShinNoNoir-twitterwebsearch",
   "target_repo": "https://github.com/ShinNoNoir/twitterwebsearch",
   "fork_name": "twitterwebsearch",

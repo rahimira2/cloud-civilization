@@ -8,11 +8,14 @@ import json
 from . import (
     architect,
     builder,
+    cleanup,
     doctor,
+    drafter,
     loop,
     memory,
     orchestrator,
     publisher,
+    report,
     reviewer,
     scout,
     status,
@@ -40,6 +43,24 @@ def _add_common_flags(parser: argparse.ArgumentParser, suppress: bool = False) -
         action="store_true",
         default=verbose_default,
         help="Enable verbose logging",
+    )
+
+
+def _add_container_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--container-sandbox",
+        action="store_true",
+        help="Run verification commands inside a network-isolated Docker/Podman container",
+    )
+    parser.add_argument(
+        "--container-image",
+        help="Container image used with --container-sandbox (default: python:3.12-slim)",
+    )
+    parser.add_argument(
+        "--container-engine",
+        default="auto",
+        choices=("auto", "docker", "podman"),
+        help="Container engine for --container-sandbox (default: auto)",
     )
 
 
@@ -81,6 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help="Extra executable name to allow in sandbox mode (repeatable)",
     )
+    _add_container_flags(p)
 
     p = sub.add_parser("review", help="Audit a Builder branch against its base branch")
     _add_common_flags(p, suppress=True)
@@ -109,6 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help="Extra executable name to allow in sandbox mode (repeatable)",
     )
+    _add_container_flags(p)
 
     p = sub.add_parser("orchestrate", help="Run analyze -> build -> review and stop at the human gate")
     _add_common_flags(p, suppress=True)
@@ -132,6 +155,74 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="NAME",
         help="Extra executable name to allow in sandbox mode (repeatable)",
+    )
+    _add_container_flags(p)
+    p.add_argument("--resume", action="store_true", help="Reuse the last good pipeline stages")
+    p.add_argument(
+        "--force-unlock",
+        action="store_true",
+        help="Break an existing workspace lock even if its owner appears alive",
+    )
+    p.add_argument(
+        "--lock-stale-seconds",
+        type=int,
+        default=6 * 60 * 60,
+        help="Consider a lock abandoned after this many seconds without updates (default: 21600)",
+    )
+
+    for resume_name in ("resume", "retry"):
+        rp = sub.add_parser(
+            resume_name,
+            help="Resume an interrupted/failed pipeline for a target from its last good stage",
+        )
+        _add_common_flags(rp, suppress=True)
+        rp.add_argument("repo_name", help="Workspace directory name of the target repository")
+        rp.add_argument("--repo-url", help="GitHub repository URL (auto-detected)")
+        rp.add_argument("--base", default="auto", help="Base branch for review (default: auto-detect)")
+        rp.add_argument("--workorder", help="Path to a Builder Work Order JSON")
+        rp.add_argument(
+            "--sandbox",
+            action="store_true",
+            help="Run Builder and Reviewer commands under the sandbox allowlist",
+        )
+        rp.add_argument(
+            "--allow-command",
+            action="append",
+            default=[],
+            metavar="NAME",
+            help="Extra executable name to allow in sandbox mode (repeatable)",
+        )
+        _add_container_flags(rp)
+        rp.add_argument(
+            "--force-unlock",
+            action="store_true",
+            help="Break an existing workspace lock even if its owner appears alive",
+        )
+        rp.add_argument(
+            "--lock-stale-seconds",
+            type=int,
+            default=6 * 60 * 60,
+            help="Consider a lock abandoned after this many seconds (default: 21600)",
+        )
+
+    p = sub.add_parser("draft", help="Generate a draft Work Order and context pack from a Blueprint")
+    _add_common_flags(p, suppress=True)
+    p.add_argument("repo_name", help="Workspace directory name of the target repository")
+    p.add_argument("--output", help="Where to write the draft Work Order JSON")
+    p.add_argument(
+        "--no-feedback",
+        action="store_true",
+        help="Do not include stored Pull Request feedback in the draft/context pack",
+    )
+
+    p = sub.add_parser("cleanup", help="Remove isolated sandboxes, stale locks, and temp files")
+    _add_common_flags(p, suppress=True)
+    p.add_argument("repo_name", nargs="?", help="Limit cleanup to one target repository")
+    p.add_argument(
+        "--stale-seconds",
+        type=int,
+        default=6 * 60 * 60,
+        help="Only remove locks older than this many seconds (default: 21600)",
     )
 
     p = sub.add_parser("publish", help="Publish a reviewed branch as a PR after explicit human approval")
@@ -167,6 +258,23 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Rebase the branch onto origin/<base> if the upstream base advanced",
     )
+    p.add_argument(
+        "--no-update-existing",
+        dest="update_existing",
+        action="store_false",
+        default=True,
+        help="Leave an existing open PR's title/body/labels/reviewers untouched",
+    )
+
+    p = sub.add_parser("feedback", help="Read PR comments/reviews from GitHub for the next cycle")
+    _add_common_flags(p, suppress=True)
+    p.add_argument("repo_name", help="Workspace directory name of the target repository")
+    p.add_argument("--upstream", help="Upstream owner/repo (auto-detected from publish report)")
+    p.add_argument("--pr-number", type=int, help="Pull Request number (auto-detected from publish report)")
+
+    p = sub.add_parser("report", help="Generate HTML report and workspace dashboard")
+    _add_common_flags(p, suppress=True)
+    p.add_argument("repo_name", nargs="?", help="Target repository name (omit for dashboard only)")
 
     p = sub.add_parser("loop", help="Run one autonomous Scout sweep")
     _add_common_flags(p, suppress=True)
@@ -193,10 +301,28 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_flags(mp, suppress=True)
     mp.add_argument("repo_name", help="Target repository name")
 
+    mp = mem_sub.add_parser("search", help="Search collective lessons")
+    _add_common_flags(mp, suppress=True)
+    mp.add_argument("query", nargs="?", help="Free-text query")
+    mp.add_argument("--repo", help="Only lessons from this target repository")
+    mp.add_argument("--category", help="Filter by lesson category (security, tests, build, ...)")
+    mp.add_argument("--language", help="Filter by programming language")
+    mp.add_argument("--limit", type=int, default=20, help="Maximum lessons to print (default: 20)")
+
     mp = mem_sub.add_parser("add-lesson", help="Record a collective lesson")
     _add_common_flags(mp, suppress=True)
     mp.add_argument("repo_name", help="Target repository name")
     mp.add_argument("text", help="Lesson text")
+    mp.add_argument("--category", help="Lesson category (auto-detected when omitted)")
+    mp.add_argument("--language", help="Programming language for this lesson")
+    mp.add_argument(
+        "--tag",
+        action="append",
+        default=[],
+        dest="tags",
+        metavar="TAG",
+        help="Extra tag for the lesson (repeatable)",
+    )
 
     p = sub.add_parser("doctor", help="Check the local toolchain, authentication, and workspace")
     _add_common_flags(p, suppress=True)
@@ -204,6 +330,19 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("status", help="Show pipeline status for all targets")
     _add_common_flags(p, suppress=True)
     p.add_argument("repo_name", nargs="?", help="Limit output to one target")
+    p.add_argument("--watch", action="store_true", help="Refresh status periodically")
+    p.add_argument("--interval", type=float, default=5, help="Watch refresh interval in seconds (default: 5)")
+    p.add_argument(
+        "--iterations",
+        type=int,
+        default=0,
+        help="Stop after this many refreshes; 0 means run until interrupted",
+    )
+    p.add_argument(
+        "--dashboard",
+        action="store_true",
+        help="Also write the workspace dashboard.html",
+    )
 
     return parser
 
@@ -250,6 +389,9 @@ def _cmd_build(args, logger: Logger) -> int:
         dry_run=args.dry_run,
         sandbox=args.sandbox,
         allowed_commands=args.allow_command,
+        container_sandbox=args.container_sandbox,
+        container_image=args.container_image,
+        container_engine=args.container_engine,
         logger=logger,
     )
     if args.json:
@@ -265,6 +407,9 @@ def _cmd_review(args, logger: Logger) -> int:
         timeout=args.test_timeout,
         sandbox=args.sandbox,
         allowed_commands=args.allow_command,
+        container_sandbox=args.container_sandbox,
+        container_image=args.container_image,
+        container_engine=args.container_engine,
         workspace=args.workspace,
         logger=logger,
     )
@@ -279,14 +424,98 @@ def _cmd_orchestrate(args, logger: Logger) -> int:
         repo_url=args.repo_url,
         base=args.base,
         workorder=args.workorder,
-        force_analyze=args.force_analyze,
+        force_analyze=getattr(args, "force_analyze", False),
         sandbox=args.sandbox,
         allowed_commands=args.allow_command,
+        container_sandbox=args.container_sandbox,
+        container_image=args.container_image,
+        container_engine=args.container_engine,
+        resume=getattr(args, "resume", False),
+        force_unlock=getattr(args, "force_unlock", False),
+        lock_stale_seconds=getattr(args, "lock_stale_seconds", 6 * 60 * 60),
         workspace=args.workspace,
         logger=logger,
     )
     if args.json:
         emit_json(state)
+    return code
+
+
+def _cmd_resume(args, logger: Logger) -> int:
+    code, state = orchestrator.resume(
+        args.repo_name,
+        repo_url=args.repo_url,
+        base=args.base,
+        workorder=args.workorder,
+        sandbox=args.sandbox,
+        allowed_commands=args.allow_command,
+        container_sandbox=args.container_sandbox,
+        container_image=args.container_image,
+        container_engine=args.container_engine,
+        force_unlock=args.force_unlock,
+        lock_stale_seconds=args.lock_stale_seconds,
+        workspace=args.workspace,
+        logger=logger,
+    )
+    if args.json:
+        emit_json(state)
+    return code
+
+
+def _cmd_draft(args, logger: Logger) -> int:
+    code, report_data = drafter.create_draft(
+        args.repo_name,
+        workspace=args.workspace,
+        output=args.output,
+        include_feedback=not args.no_feedback,
+        logger=logger,
+    )
+    if args.json:
+        emit_json(report_data)
+    return code
+
+
+def _cmd_cleanup(args, logger: Logger) -> int:
+    code, report_data = cleanup.cleanup_workspace(
+        workspace=args.workspace,
+        repo_name=args.repo_name,
+        stale_seconds=args.stale_seconds,
+        logger=logger,
+    )
+    if args.json:
+        emit_json(report_data)
+    return code
+
+
+def _cmd_feedback(args, logger: Logger) -> int:
+    code, feedback = publisher.fetch_feedback(
+        args.repo_name,
+        upstream=args.upstream,
+        pr_number=args.pr_number,
+        workspace=args.workspace,
+        logger=logger,
+    )
+    if args.json:
+        emit_json(feedback)
+    return code
+
+
+def _cmd_report(args, logger: Logger) -> int:
+    if args.repo_name:
+        code, report_data = report.generate_report(
+            args.repo_name,
+            workspace=args.workspace,
+            logger=logger,
+        )
+    else:
+        path = report.write_dashboard(workspace=args.workspace, logger=logger)
+        code, report_data = 0, {
+            "status": "ok",
+            "repo_name": None,
+            "dashboard_html": _display_path(path),
+        }
+    if args.json:
+        emit_json(report_data)
     return code
 
 
@@ -301,6 +530,7 @@ def _cmd_publish(args, logger: Logger) -> int:
         labels=args.labels,
         reviewers=args.reviewers,
         auto_rebase=args.auto_rebase,
+        update_existing=args.update_existing,
         workspace=args.workspace,
         logger=logger,
     )
@@ -366,11 +596,44 @@ def _cmd_memory(args, logger: Logger) -> int:
             print(json.dumps(entry, indent=2, ensure_ascii=False))
         return 0
     if sub == "add-lesson":
-        memory.add_lesson(args.repo_name, args.text)
+        memory.add_lesson(
+            args.repo_name,
+            args.text,
+            category=args.category,
+            tags=args.tags,
+            language=args.language,
+        )
         if args.json:
-            emit_json({"status": "ok", "repo": args.repo_name, "lesson": args.text})
+            emit_json(
+                {
+                    "status": "ok",
+                    "repo": args.repo_name,
+                    "lesson": args.text,
+                    "category": args.category,
+                    "language": args.language,
+                    "tags": args.tags,
+                }
+            )
         else:
             logger.info(f"Lesson recorded for {args.repo_name}.")
+        return 0
+    if sub == "search":
+        results = memory.search_lessons(
+            query=args.query,
+            repo_name=args.repo,
+            category=args.category,
+            language=args.language,
+        )[: max(0, args.limit)]
+        if args.json:
+            emit_json({"status": "ok", "count": len(results), "lessons": results})
+        else:
+            if not results:
+                logger.info("No matching lessons found.")
+            for item in results:
+                logger.info(
+                    f"[{item['category']}] ({item['repo_name']}) "
+                    f"{item['text']}  (score={item['score']})"
+                )
         return 0
     return 1
 
@@ -382,14 +645,31 @@ def _cmd_doctor(args, logger: Logger) -> int:
     return code
 
 
+def _display_path(path) -> str:
+    from .common import relpath
+
+    return relpath(path)
+
+
 def _cmd_status(args, logger: Logger) -> int:
-    code, report = status.run_status(
-        workspace=args.workspace,
-        repo_name=args.repo_name,
-        logger=logger,
-    )
+    if args.watch:
+        code, report_data = status.run_watch(
+            workspace=args.workspace,
+            repo_name=args.repo_name,
+            interval=args.interval,
+            iterations=args.iterations,
+            logger=logger,
+            dashboard=args.dashboard,
+        )
+    else:
+        code, report_data = status.run_status(
+            workspace=args.workspace,
+            repo_name=args.repo_name,
+            logger=logger,
+            dashboard=args.dashboard,
+        )
     if args.json:
-        emit_json(report)
+        emit_json(report_data)
     return code
 
 
@@ -402,7 +682,13 @@ def main(argv: list[str] | None = None) -> int:
         "build": "BUILDER",
         "review": "REVIEWER",
         "orchestrate": "ORCHESTRATOR",
+        "resume": "ORCHESTRATOR",
+        "retry": "ORCHESTRATOR",
+        "draft": "DRAFT",
+        "cleanup": "CLEANUP",
         "publish": "PUBLISHER",
+        "feedback": "PUBLISHER",
+        "report": "REPORT",
         "loop": "LOOP",
         "memory": "MEMORY",
         "doctor": "DOCTOR",
@@ -416,7 +702,13 @@ def main(argv: list[str] | None = None) -> int:
         "build": _cmd_build,
         "review": _cmd_review,
         "orchestrate": _cmd_orchestrate,
+        "resume": _cmd_resume,
+        "retry": _cmd_resume,
+        "draft": _cmd_draft,
+        "cleanup": _cmd_cleanup,
         "publish": _cmd_publish,
+        "feedback": _cmd_feedback,
+        "report": _cmd_report,
         "loop": _cmd_loop,
         "memory": _cmd_memory,
         "doctor": _cmd_doctor,

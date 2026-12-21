@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from .common import CivilizationError
+from .common import CivilizationError, run_command
+
+DEFAULT_CONTAINER_IMAGE = "python:3.12-slim"
+CONTAINER_ENGINES = ("docker", "podman")
+CONTAINER_NETWORK = "none"
 
 
 class SandboxError(CivilizationError):
@@ -334,3 +339,81 @@ def validate_commands(commands: Iterable[str], allowed: Iterable[str] | None = N
         violations.extend(command_violations(command, allowed=allowed))
     if violations:
         raise SandboxError("Sandbox policy rejected commands: " + "; ".join(violations))
+
+
+def resolve_container_engine(engine: str | None = None, which=None) -> str:
+    """Return an available container engine ('docker' or 'podman') or raise."""
+    which = which or shutil.which
+    preference = (
+        engine or os.environ.get("CLOUD_CIVILIZATION_CONTAINER_ENGINE") or "auto"
+    ).strip().lower()
+    if preference in ("", "auto"):
+        candidates = CONTAINER_ENGINES
+    elif preference in CONTAINER_ENGINES:
+        candidates = (preference,)
+    else:
+        raise SandboxError(
+            "container_engine must be one of: auto, docker, podman "
+            f"(got {preference!r})"
+        )
+    for candidate in candidates:
+        if which(candidate):
+            return candidate
+    wanted = " or ".join(candidates)
+    raise SandboxError(
+        f"container sandbox requested but no container engine was found ({wanted}); "
+        "install Docker/Podman and pull the image, or run without container sandbox"
+    )
+
+
+def container_run_command(
+    engine: str,
+    image: str,
+    repo_dir,
+    command: str,
+    run_as_user: bool = True,
+) -> list[str]:
+    """Build the engine command that runs *command* in an isolated container."""
+    repo = Path(repo_dir).resolve()
+    cmd = [
+        engine,
+        "run",
+        "--rm",
+        f"--network={CONTAINER_NETWORK}",
+        "--mount",
+        f"type=bind,source={repo},target=/work",
+        "-w",
+        "/work",
+        "-e",
+        "HOME=/tmp",
+        "-e",
+        "TMPDIR=/tmp",
+        "-e",
+        "CI=true",
+        "--tmpfs",
+        "/tmp",
+    ]
+    if run_as_user and hasattr(os, "getuid") and hasattr(os, "getgid"):
+        cmd += ["--user", f"{os.getuid()}:{os.getgid()}"]
+    cmd += [image, "sh", "-lc", command]
+    return cmd
+
+
+def run_container_command(
+    engine: str,
+    image: str,
+    repo_dir,
+    command: str,
+    timeout: int = 600,
+    runner=None,
+) -> dict:
+    """Execute one shell command inside a network-isolated container."""
+    runner = runner or run_command
+    resolved_engine = resolve_container_engine(engine)
+    cmd = container_run_command(resolved_engine, image, repo_dir, command)
+    result = runner(cmd, cwd=repo_dir, timeout=timeout)
+    enriched = dict(result)
+    enriched["container"] = resolved_engine
+    enriched["container_image"] = image
+    enriched["container_network"] = CONTAINER_NETWORK
+    return enriched

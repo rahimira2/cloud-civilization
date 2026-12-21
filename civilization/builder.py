@@ -15,8 +15,17 @@ from .common import (
     run_command,
     write_json,
 )
-from .sandbox import allowed_command_names, sanitize_env, validate_commands
-from .workorder import load_work_order, safe_target
+from .sandbox import (
+    CONTAINER_ENGINES,
+    DEFAULT_CONTAINER_IMAGE,
+    SandboxError,
+    allowed_command_names,
+    resolve_container_engine,
+    run_container_command,
+    sanitize_env,
+    validate_commands,
+)
+from .workorder import DEFAULT_MAX_FILE_SIZE_KB, load_work_order, safe_target
 
 STEP_OUTPUT_LIMIT = 4000
 
@@ -69,12 +78,26 @@ def rollback(repo_dir, written, logger: Logger | None = None, env: dict | None =
     return ok
 
 
+def _container_settings(order: dict, container_sandbox: bool, container_image: str | None, container_engine: str | None):
+    effective = bool(container_sandbox or order.get("container_sandbox", False))
+    image = (container_image or order.get("container_image") or DEFAULT_CONTAINER_IMAGE).strip()
+    preference = (container_engine or order.get("container_engine") or "auto").strip().lower()
+    if preference not in ("", "auto", *CONTAINER_ENGINES):
+        raise SandboxError(
+            f"container_engine must be one of: auto, {', '.join(CONTAINER_ENGINES)} (got {preference!r})"
+        )
+    return effective, image, preference or "auto"
+
+
 def build(
     work_order_path,
     workspace=None,
     dry_run: bool = False,
     sandbox: bool = False,
     allowed_commands: list[str] | None = None,
+    container_sandbox: bool = False,
+    container_image: str | None = None,
+    container_engine: str | None = None,
     logger: Logger | None = None,
 ) -> tuple[int, dict]:
     """Execute (or validate, with *dry_run*) a Work Order; return (exit_code, report)."""
@@ -92,13 +115,20 @@ def build(
     deletes = order.get("delete", [])
     commands = order.get("commands", [])
     order_dir = work_order_path.resolve().parent
+    max_size_bytes = order.get("max_file_size_kb", DEFAULT_MAX_FILE_SIZE_KB) * 1024
     effective_sandbox = bool(sandbox or order.get("sandbox", False))
     allowed_extra = list(order.get("allowed_commands") or []) + list(allowed_commands or [])
+    effective_container, image, engine_pref = _container_settings(
+        order, container_sandbox, container_image, container_engine
+    )
+    resolved_engine = None
 
     if not (repo_dir / ".git").exists():
         raise CivilizationError(f"{relpath(repo_dir)} is not a git repository")
 
-    if effective_sandbox:
+    if effective_container:
+        resolved_engine = resolve_container_engine(engine_pref)
+    elif effective_sandbox:
         validate_commands(commands, allowed=allowed_extra)
 
     if dry_run:
@@ -114,18 +144,25 @@ def build(
             "commit_message": order["commit_message"],
             "sandbox": effective_sandbox,
             "env_scrubbed": True,
+            "container_sandbox": effective_container,
+            "container_image": image if effective_container else None,
+            "container_engine": resolved_engine if effective_container else None,
         }
-        if effective_sandbox:
+        if effective_sandbox and not effective_container:
             plan["allowed_commands"] = sorted(allowed_command_names(allowed_extra))
         logger.info("DRY RUN: Work Order is valid; no changes were made.")
         logger.info(
             f"Branch: {branch} | files: {len(files)} | deletions: {len(deletes)} | commands: {len(commands)}"
         )
-        if effective_sandbox:
+        if effective_container:
+            logger.info(
+                f"Container sandbox: enabled (engine={resolved_engine}, image={image}, network=disabled)"
+            )
+        elif effective_sandbox:
             logger.info("Sandbox: enabled (allowlist + environment scrubbing + isolated home/tmp)")
         return 0, plan
 
-    sandbox_home = (workspace / ".sandbox" / repo_name) if effective_sandbox else None
+    sandbox_home = (workspace / ".sandbox" / repo_name) if (effective_sandbox or effective_container) else None
     command_env = sanitize_env(isolate_home=sandbox_home)
     git_env = sanitize_env(isolate_home=sandbox_home)
 
@@ -140,6 +177,9 @@ def build(
         "started_at": now(),
         "status": "failed",
         "sandbox": effective_sandbox,
+        "container_sandbox": effective_container,
+        "container_image": image if effective_container else None,
+        "container_engine": resolved_engine if effective_container else None,
         "env_scrubbed": True,
         "steps": [],
         "files_written": [],
@@ -184,14 +224,21 @@ def build(
                 source = Path(entry["from"])
                 if not source.is_absolute():
                     source = order_dir / source
-                content = source.read_text(encoding="utf-8")
+                raw = source.read_bytes()
             else:
-                content = entry["content"]
+                raw = entry["content"].encode("utf-8")
+            if b"\x00" in raw[:8192]:
+                raise CivilizationError(f"refusing to write binary file (NUL bytes): {entry['path']}")
+            if len(raw) > max_size_bytes:
+                raise CivilizationError(
+                    f"refusing to write oversized file ({len(raw)} bytes > {max_size_bytes}): {entry['path']}"
+                )
+            content = raw.decode("utf-8")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8", newline="\n")
             written.append(entry["path"])
             logger.info(f"wrote {entry['path']}")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError, CivilizationError) as exc:
         report["status"] = "failed"
         report["error"] = str(exc)
         report["files_written"] = written
@@ -221,7 +268,16 @@ def build(
     all_passed = True
     timeout = order.get("command_timeout", 600)
     for cmd in commands:
-        result = run_command(cmd, cwd=repo_dir, timeout=timeout, env=command_env)
+        if effective_container:
+            result = run_container_command(
+                resolved_engine,
+                image,
+                repo_dir,
+                cmd,
+                timeout=timeout,
+            )
+        else:
+            result = run_command(cmd, cwd=repo_dir, timeout=timeout, env=command_env)
         if not step(f"run: {cmd}", result):
             all_passed = False
             break

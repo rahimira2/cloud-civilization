@@ -29,6 +29,11 @@ workorders/<repo_name>/workorder.json
 | `command_timeout` | no | integer | Positive timeout in seconds per command. Default `600`. Also forwarded as the Reviewer's test timeout by the Orchestrator. |
 | `sandbox` | no | boolean | When `true`, force sandbox mode for Builder and Reviewer commands (same as `--sandbox`). Default `false`. |
 | `allowed_commands` | no | list | Extra executable names allowed by the sandbox command policy (in addition to the built-in allowlist and any `--allow-command` flags). Each entry must be a non-empty string. |
+| `allow_protected_files` | no | boolean | Permit writing or deleting protected files (`.github/workflows/*`, `.github/actions/*`, `package.json`, `package-lock.json`, `go.mod`, `go.sum`, `pyproject.toml`, requirements files, `Dockerfile*`, `Makefile*`). Default `false`; protected paths are rejected unless this is `true`. |
+| `max_file_size_kb` | no | integer | Maximum size in KiB for each written file (inline content and `from` templates). Must be a positive integer. Default `1024` (1 MiB). Binary content is always rejected. |
+| `container_sandbox` | no | boolean | When `true`, run Builder verification and Reviewer test commands inside Docker/Podman with `--network=none` (same as `--container-sandbox` or the Orchestrator flag). Default `false`. |
+| `container_image` | no | string | Non-empty container image used when `container_sandbox` is enabled and no `--container-image` flag overrides it. Default `python:3.12-slim`. |
+| `container_engine` | no | string | One of `auto`, `docker`, `podman` (default `auto`). CLI `--container-engine` and env `CLOUD_CIVILIZATION_CONTAINER_ENGINE` also influence engine resolution (`auto` prefers docker then podman available on `PATH`). |
 | `pr_draft` | no | boolean | Create the Pull Request as a draft. Default `false`; `publish --draft` overrides to `true`. |
 | `pr_labels` | no | list | Labels to add when creating a new Pull Request. Each entry must be a non-empty string; merged with `publish --label`. |
 | `pr_reviewers` | no | list | GitHub logins to request review from when creating a new Pull Request. Each entry must be a non-empty string; merged with `publish --reviewer`. |
@@ -62,6 +67,15 @@ for example:
 - `commands must be a list of non-empty strings`
 - `command_timeout must be a positive integer`
 - `sandbox must be a boolean`
+- `allow_protected_files must be a boolean`
+- `files[0].path is protected (...); set allow_protected_files to true to permit it`
+- `delete[0] is protected (...); set allow_protected_files to true to permit it`
+- `files[0] exceeds max_file_size_kb=1024`
+- `files[0].content is binary (contains NUL bytes)` / `files[0].from is binary (contains NUL bytes)`
+- `max_file_size_kb must be a positive integer`
+- `container_sandbox must be a boolean`
+- `container_image must be a non-empty string`
+- `container_engine must be one of auto, docker, podman`
 - `pr_draft must be a boolean`
 - `allowed_commands must be a list of non-empty strings`
 - `pr_labels must be a list of non-empty strings`
@@ -145,41 +159,69 @@ It replaces every `"from"` entry with inline `"content"` and fails if a source f
 
 `python -m civilization build <workorder.json>` runs `civilization.builder.build()`:
 
-1. **Load and validate** the Work Order (including checking `from` sources exist) and verify
-   that `workspace/<repo_name>` is a git repository.
-2. **Sandbox policy** (if `--sandbox` was passed or the Work Order sets `"sandbox": true`):
+1. **Load and validate** the Work Order (including checking `from` sources exist, protected
+   paths, size limits, and binary content) and verify that `workspace/<repo_name>` is a git
+   repository.
+2. **Container policy** (if `container_sandbox` or `--container-sandbox` is set): resolve the
+   container engine (`--container-engine` / Work Order `container_engine` / env
+   `CLOUD_CIVILIZATION_CONTAINER_ENGINE` / auto-detect `docker` then `podman`) before any
+   repository mutation. Missing engine fails closed.
+3. **Sandbox policy** (if `--sandbox` was passed or the Work Order sets `"sandbox": true`):
    validate every command against the sandbox allowlist before any repository mutation.
-3. **Dry run** (if `--dry-run`): return `{ "status": "dry_run", ... }` with the resolved plan,
-   including `sandbox`, `env_scrubbed`, and (when sandboxed) the effective `allowed_commands`.
-4. **Environment**: every Git and verification command runs with credential-like environment
+4. **Dry run** (if `--dry-run`): return `{ "status": "dry_run", ... }` with the resolved plan,
+   including `sandbox`, `env_scrubbed`, `allowed_commands` (when sandboxed), and the effective
+   container fields (`container_sandbox`, `container_image`, `container_engine`).
+5. **Environment**: every Git and verification command runs with credential-like environment
    variables removed. In sandbox mode, `HOME`, `USERPROFILE`, `TMP`/`TEMP`, XDG dirs and
    npm/pip/Go caches are redirected to `workspace/.sandbox/<repo_name>/`. All Git commands use
    an empty private hooks path and `core.fsmonitor=false`, so target-controlled hooks cannot
    run.
-5. **Branch**: if already on `branch`, keep it; otherwise check out the existing branch, or
+6. **Branch**: if already on `branch`, keep it; otherwise check out the existing branch, or
    create it with `git checkout -b`.
-6. **Write files**: resolve each path with `safe_target()` and write UTF-8 with `\n` newlines,
-   creating parent directories as needed.
-7. **Delete paths**: for each existing path, run `git rm -r --quiet -- <path>`.
-8. **Verify**: run each command in `commands` in the repository directory via the shell, with
-   `command_timeout` per command. The first failure stops verification.
-9. **Rollback on failure**: `git reset --hard HEAD` restores tracked files and staged deletions,
-   and newly created untracked files from the Work Order are removed along with empty parent
-   directories. Status becomes `failed` or `failed_verification`; no commit is made.
-10. **Commit**: stage written files with `git add -- <written files>` (deletions were already
+7. **Write files**: resolve each path with `safe_target()`, reject binary content and files
+   above `max_file_size_kb` (defense-in-depth check at write time), then write UTF-8 with `\n`
+   newlines, creating parent directories as needed.
+8. **Delete paths**: for each existing path, run `git rm -r --quiet -- <path>`.
+9. **Verify**: run each command in `commands` in the repository directory (via the shell, or
+   inside the container when `container_sandbox` is enabled), with `command_timeout` per
+   command. The first failure stops verification.
+10. **Rollback on failure**: `git reset --hard HEAD` restores tracked files and staged deletions,
+    and newly created untracked files from the Work Order are removed along with empty parent
+    directories. Status becomes `failed` or `failed_verification`; no commit is made.
+11. **Commit**: stage written files with `git add -- <written files>` (deletions were already
     staged by `git rm`). If nothing is staged, status is `no_changes` and the existing patch path
     is preserved if present. Otherwise commit with `-m commit_message` using the local identity
     `Cloud Civilization <civilization@localhost>` (via `git -c` overrides, without changing the
     repository's configured identity).
-11. **Patch**: write the full `git format-patch -1 --stdout` output to
+12. **Patch**: write the full `git format-patch -1 --stdout` output to
     `workspace/<repo_name>-<branch-with-slashes-replaced>.patch` without truncation.
-12. **Report**: write `workspace/<repo_name>-build-report.json` and return exit code `0` for
-    `committed` / `no_changes` or `1` for failures (including sandbox policy rejection).
+13. **Report**: write `workspace/<repo_name>-build-report.json` and return exit code `0` for
+    `committed` / `no_changes` or `1` for failures (including sandbox/container policy
+    rejection).
 
 Build report fields include: `work_order`, `target_repo`, `repo_dir`, `branch`, `started_at`,
-`finished_at`, `status`, `sandbox`, `env_scrubbed`, `steps` (command, exit code, stdout/stderr
-tails, seconds, timed_out), `files_written`, `files_removed`, `commit`, `patch`, and
+`finished_at`, `status`, `sandbox`, `env_scrubbed`, `container_sandbox`, `container_image`,
+`container_engine`, `steps` (command, exit code, stdout/stderr tails, seconds, timed_out, and
+container metadata when applicable), `files_written`, `files_removed`, `commit`, `patch`, and
 `rolled_back` when applicable.
+
+### Draft assistant
+
+`python -m civilization draft <repo_name>` reads `workspace/<repo_name>-blueprint.json` and
+(unless `--no-feedback`) `workspace/<repo_name>-pr-feedback.json`, then writes:
+
+- `workspace/<repo_name>-workorder-draft.json` (or `--output <path>`): a Work Order skeleton
+  with `repo_name`, `target_repo`, a draft `branch` (`civilization/followup-<repo>` when stored
+  feedback has `changes_requested`, otherwise `civilization/draft-<repo>`), `commit_message`
+  from the first proposed step, `files: []`, `commands: []`, `draft: true`, `pr_draft: true`,
+  and a `context` object (summary, gaps, steps, evidence, relevant lessons, PR feedback).
+- `workspace/<repo_name>-context-pack.md`: a Markdown context pack for the Work Order author
+  (gaps, proposed steps, evidence samples, relevant collective lessons, stored PR feedback,
+  and next steps including `allow_protected_files` guidance).
+
+The draft is never executed directly: `files` and `commands` are empty, so `build` refuses it
+as an empty Work Order until an agent or human fills in the repair and verification commands.
+Missing blueprint raises an error; the draft does not modify the target clone.
 
 ## Sandbox Limits (Important)
 
@@ -199,6 +241,36 @@ virtual machine:
 For adversarial or untrusted repositories, run inside a dedicated low-privilege account,
 container, or VM with restricted network access.
 
+### Container sandbox (`--container-sandbox`)
+
+The optional container sandbox runs verification/test commands in Docker or Podman instead of
+directly on the host:
+
+```text
+docker|podman run --rm --network=none \
+  -v <repo>:/work --workdir /work \
+  --tmpfs /tmp \
+  -e HOME=/tmp -e TMPDIR=/tmp -e CI=true \
+  [--user <uid>:<gid> on POSIX] \
+  <image> sh -lc <command>
+```
+
+Selection and limits:
+
+- Engine: explicit `--container-engine docker|podman`, or env
+  `CLOUD_CIVILIZATION_CONTAINER_ENGINE`, or `auto` which picks `docker` then `podman` from
+  `PATH`. If none is found, the run fails closed before repository mutation.
+- Image: `--container-image` (highest priority), else Work Order `container_image`, else
+  `python:3.12-slim`. The image must already include the project toolchain; the pipeline does
+  not build images or install dependencies inside them.
+- The repository directory is bind-mounted read-write at `/work` (so verification can create
+  caches/pubspec artifacts and Builder can clean up on rollback). It is **not** a read-only
+  mount.
+- `--network=none` blocks outbound network access for commands in the container, but it is not
+  a VM, the container shares the host kernel, and `--user` is skipped on Windows. Do not treat
+  it as a substitute for reviewing untrusted code in a dedicated VM when the threat model
+  requires kernel isolation.
+
 ## Reviewer and Orchestrator Integration
 
 When the Orchestrator runs the Builder and Reviewer for a Work Order, it passes:
@@ -207,6 +279,9 @@ When the Orchestrator runs the Builder and Reviewer for a Work Order, it passes:
   `"sandbox": true`
 - `--allow-command <name>` for every `allowed_commands` entry and every orchestrate
   `--allow-command` flag
+- `--container-sandbox` and `--container-image` / `--container-engine` when
+  `orchestrate --container-sandbox` was set or the Work Order sets
+  `"container_sandbox": true`
 - `--base <resolved base branch>`
 - `--test-timeout <command_timeout>`
 - one `--test-command <command>` for every entry in `commands`
@@ -214,12 +289,34 @@ When the Orchestrator runs the Builder and Reviewer for a Work Order, it passes:
 If `commands` is empty, the Reviewer falls back to auto-detecting a test command (for example
 `npm test`, `go test ./...`, `pytest -q`, or `python -m unittest discover ...`), and records
 tests as skipped if nothing is detected. The Reviewer always scrubs the environment for test
-and Git commands and writes `sandbox` / `env_scrubbed` fields into
-`workspace/<repo_name>-review-report.json`.
+and Git commands and writes `sandbox`, `env_scrubbed`, `container_sandbox`, `container_engine`,
+and `container_image` fields into `workspace/<repo_name>-review-report.json`.
+
+The Reviewer also:
+
+- scans the full contents of every existing changed file (up to 512 KiB, skipping binary
+  files) in addition to added diff lines, reporting each finding once and listing scanned files
+  in `full_scan_files`;
+- injects the top `relevant_lessons` for the repository/languages/categories;
+- loads `workspace/<repo_name>-pr-feedback.json` (if present) into the report as `pr_feedback`.
 
 The Reviewer returns `APPROVE` (exit `0`) when there are no `critical` or `high` findings,
 otherwise `REQUEST_CHANGES` (exit `2`). The Orchestrator maps `REQUEST_CHANGES` to the
 `changes_requested` pipeline status.
+
+### Locks, resume, reports and notifications
+
+- Orchestrator runs hold `workspace/.locks/<repo_name>.lock`; conflicts raise
+  `WorkspaceLockedError`. Stale locks (older than `--lock-stale-seconds`, corrupt older than 30s,
+  or dead pid) are taken over automatically; `--force-unlock` breaks a live lock.
+- `resume <repo_name>` (alias `retry`, or `orchestrate --resume`) reuses existing artifacts:
+  blueprint (unless `--force-analyze`), committed build, and prior review, recording
+  `resumed_from`.
+- Terminal outcomes write `workspace/<repo_name>-report.html` and `workspace/dashboard.html`,
+  and send notifications when `CLOUD_CIVILIZATION_NOTIFY_WEBHOOK` and/or
+  `CLOUD_CIVILIZATION_TELEGRAM_BOT_TOKEN` + `CLOUD_CIVILIZATION_TELEGRAM_CHAT_ID` are set.
+- `cleanup [repo_name]` removes `.sandbox/<repo>` (or all sandboxes), stale `.locks/*.lock`,
+  and `*.tmp` files; `doctor` warns (optional, not fatal) when no container engine is found.
 
 ## Publisher Integration
 
@@ -249,8 +346,10 @@ Publication is refused unless all gates pass:
    and records `"rebased": true`. Because the existing review report predates the rebase,
    re-running the Reviewer before publishing is recommended.
 7. Existing PRs for the same head branch are checked with `gh pr list --state all`: an existing
-   open PR is reused (metadata flags are not applied to it); a merged PR, or a closed PR with no
-   open PR, causes a refusal to avoid duplicates.
+   open PR is reused and updated with `gh pr edit <number> --repo <upstream> --title <title>
+   --body-file <pr-body.md>` plus `--add-label` / `--add-reviewer` for the Work Order and CLI
+   metadata (pass `publish --no-update-existing` to leave its title/body/labels/reviewers
+   untouched). A merged PR, or a closed PR with no open PR, causes a refusal to avoid duplicates.
 8. Any existing repository named `<fork_owner>/<fork_name>` is confirmed to be a fork of the
    target upstream before pushing.
 
@@ -258,8 +357,26 @@ The Publisher pushes the branch to the `fork` remote (never to `origin`) with
 `--force-with-lease` and Git hooks disabled, reuses an existing open PR if present, otherwise
 opens a PR with `gh pr create` plus optional `--draft`, `--label`, and `--reviewer`, then writes
 `workspace/<repo_name>-publish-report.json` (including `draft`, `labels`, `reviewers`,
-`rebased`, and `force_with_lease`), appends a publish stage to the pipeline state, transitions
-the pipeline to `published`, and syncs collective memory.
+`updated_existing`, `rebased`, `force_with_lease`, `notifications`), generates the HTML report
+and dashboard, appends a publish stage to the pipeline state, transitions the pipeline to
+`published`, sends configured notifications, and syncs collective memory.
+
+### PR feedback loop
+
+`python -m civilization feedback <repo_name>` (with optional `--upstream owner/repo`,
+`--pr-number N`) reads the previous publish report or accepts explicit values, runs
+`gh pr view <pr_number> --repo <upstream> --json number,url,title,state,comments,reviews`,
+and writes `workspace/<repo_name>-pr-feedback.json`:
+
+- `upstream`, `pr_number`, `pr_url`, `title`, `state`, `fetched_at`
+- `comments_count`, `reviews_count`
+- `changes_requested`: `true` when any review state is `CHANGES_REQUESTED`
+- `items`: comments then reviews, each with `source` (`comment`/`review`), `author`, `state`,
+  `body`, `url`, `created_at`
+
+The Reviewer includes this file as `pr_feedback`; the Draft assistant includes it and switches
+its branch prefix to `civilization/followup-<repo>` when `changes_requested` is set. Run
+`feedback`, then `analyze`/`draft` and the next pipeline cycle.
 
 ## Existing Work Orders
 
@@ -276,4 +393,6 @@ The repository includes seven reference Work Orders, one per upstream repository
 | `workorders/ShinNoNoir-twitterwebsearch` | `ShinNoNoir/twitterwebsearch` | `civilization/python3-modernization` | `pip install -e . ...`, `python -m compileall ...`, `python -m unittest discover ...` |
 
 Their template files are derived from the respective upstream repositories; see
-[`../THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+[`../THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md). The reference Work Orders whose
+templates touch protected files (CI workflows, package manifests) set
+`"allow_protected_files": true` explicitly so `doctor` validates all seven.

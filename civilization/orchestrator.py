@@ -5,10 +5,12 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from . import memory
+from . import memory, notify, report
 from .common import (
     ROOT,
+    CivilizationError,
     Logger,
+    hooks_disabled_args,
     now,
     read_json,
     relpath,
@@ -17,6 +19,7 @@ from .common import (
     run_command,
     write_json,
 )
+from .lock import DEFAULT_STALE_SECONDS, acquire_lock
 from .state import PipelineStatus, transition
 from .workorder import WorkOrderError, load_work_order
 
@@ -48,6 +51,26 @@ def _run_stage(cmd: list[str], timeout: int = 1800) -> dict:
     }
 
 
+def _last_stage(previous: dict | None, name: str) -> dict | None:
+    if not isinstance(previous, dict):
+        return None
+    for stage in reversed(previous.get("stages") or []):
+        if isinstance(stage, dict) and stage.get("name") == name:
+            return stage
+    return None
+
+
+def _head_matches(repo_dir: Path, commit: str | None) -> bool:
+    if not commit:
+        return False
+    result = run_command(
+        ["git", *hooks_disabled_args(repo_dir), "rev-parse", "HEAD"],
+        cwd=repo_dir,
+        timeout=30,
+    )
+    return result["exit_code"] == 0 and result["stdout"].strip().startswith(str(commit))
+
+
 def orchestrate(
     repo_name: str,
     repo_url: str | None = None,
@@ -56,20 +79,111 @@ def orchestrate(
     force_analyze: bool = False,
     sandbox: bool = False,
     allowed_commands: list[str] | None = None,
+    container_sandbox: bool = False,
+    container_image: str | None = None,
+    container_engine: str | None = None,
+    resume: bool = False,
+    force_unlock: bool = False,
+    lock_stale_seconds: int = DEFAULT_STALE_SECONDS,
     workspace=None,
     logger: Logger | None = None,
 ) -> tuple[int, dict]:
-    """Run the pipeline and stop at the human gate; return (exit_code, state)."""
+    """Run the pipeline under a per-target workspace lock; return (exit_code, state)."""
     workspace = resolve_workspace(workspace)
     logger = logger or Logger(prefix="ORCHESTRATOR")
+    workspace.mkdir(parents=True, exist_ok=True)
+    command = "orchestrate resume" if resume else "orchestrate"
+    lock = acquire_lock(
+        repo_name,
+        workspace=workspace,
+        command=command,
+        stale_seconds=lock_stale_seconds,
+        force=force_unlock,
+    )
+    try:
+        return _orchestrate_locked(
+            repo_name,
+            repo_url=repo_url,
+            base=base,
+            workorder=workorder,
+            force_analyze=force_analyze,
+            sandbox=sandbox,
+            allowed_commands=allowed_commands,
+            container_sandbox=container_sandbox,
+            container_image=container_image,
+            container_engine=container_engine,
+            resume=resume,
+            workspace=workspace,
+            logger=logger,
+        )
+    finally:
+        lock.release()
+
+
+def resume(
+    repo_name: str,
+    repo_url: str | None = None,
+    base: str = "auto",
+    workorder: str | None = None,
+    sandbox: bool = False,
+    allowed_commands: list[str] | None = None,
+    container_sandbox: bool = False,
+    container_image: str | None = None,
+    container_engine: str | None = None,
+    force_unlock: bool = False,
+    lock_stale_seconds: int = DEFAULT_STALE_SECONDS,
+    workspace=None,
+    logger: Logger | None = None,
+) -> tuple[int, dict]:
+    """Resume an interrupted or failed pipeline from its last good stage."""
+    return orchestrate(
+        repo_name,
+        repo_url=repo_url,
+        base=base,
+        workorder=workorder,
+        sandbox=sandbox,
+        allowed_commands=allowed_commands,
+        container_sandbox=container_sandbox,
+        container_image=container_image,
+        container_engine=container_engine,
+        resume=True,
+        force_unlock=force_unlock,
+        lock_stale_seconds=lock_stale_seconds,
+        workspace=workspace,
+        logger=logger,
+    )
+
+
+def _orchestrate_locked(
+    repo_name: str,
+    *,
+    repo_url: str | None,
+    base: str,
+    workorder: str | None,
+    force_analyze: bool,
+    sandbox: bool,
+    allowed_commands: list[str] | None,
+    container_sandbox: bool,
+    container_image: str | None,
+    container_engine: str | None,
+    resume: bool,
+    workspace: Path,
+    logger: Logger,
+) -> tuple[int, dict]:
+    workspace = resolve_workspace(workspace)
     workspace.mkdir(parents=True, exist_ok=True)
     repo_url = resolve_repo_url(repo_name, repo_url, workspace)
     state_path = workspace / f"{repo_name}-pipeline.json"
 
     previous = read_json(state_path)
-    if isinstance(previous, dict) and previous.get("status"):
+    previous_status = previous.get("status") if isinstance(previous, dict) else None
+    if resume and not previous_status:
+        raise CivilizationError(
+            f"no previous pipeline state at {relpath(state_path)}; run orchestrate instead"
+        )
+    if previous_status:
         # Validate that a new run is an allowed transition from the previous status.
-        transition({"status": previous["status"]}, PipelineStatus.RUNNING)
+        transition({"status": previous_status}, PipelineStatus.RUNNING)
 
     state = {
         "repo_name": repo_name,
@@ -79,6 +193,8 @@ def orchestrate(
         "started_at": now(),
         "stages": [],
     }
+    if resume:
+        state["resumed_from"] = previous_status
 
     def save_state() -> None:
         write_json(state_path, state)
@@ -91,6 +207,12 @@ def orchestrate(
         save_state()
         logger.info(f"stage '{name}' -> {status}")
 
+    def stage_extra() -> dict:
+        build_report_snapshot = read_json(workspace / f"{repo_name}-build-report.json")
+        if isinstance(build_report_snapshot, dict) and build_report_snapshot.get("patch"):
+            return {"patch": build_report_snapshot["patch"]}
+        return {}
+
     def finish(status: PipelineStatus) -> tuple[int, dict]:
         transition(state, status)
         state["finished_at"] = now()
@@ -99,6 +221,21 @@ def orchestrate(
             memory.sync_target(repo_name, workspace=workspace, logger=logger)
         except Exception as exc:  # noqa: BLE001
             logger.warn(f"memory sync failed: {exc}")
+        try:
+            report.write_target_report(repo_name, workspace=workspace, logger=logger)
+            report.write_dashboard(workspace=workspace, logger=logger)
+        except Exception as exc:  # noqa: BLE001
+            logger.warn(f"HTML report generation failed: {exc}")
+        try:
+            notify.send_notifications(
+                repo_name,
+                state["status"],
+                workspace=workspace,
+                logger=logger,
+                extra=stage_extra(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warn(f"notification failed: {exc}")
         logger.info(f"PIPELINE STATUS: {state['status']}")
         logger.info(f"State file: {relpath(state_path)}")
         exit_code = 0 if state["status"] == PipelineStatus.AWAITING_HUMAN_APPROVAL.value else 1
@@ -177,82 +314,158 @@ def orchestrate(
         return finish(PipelineStatus.BUILD_FAILED)
 
     effective_sandbox = bool(sandbox or order.get("sandbox", False))
+    effective_container = bool(container_sandbox or order.get("container_sandbox", False))
+    effective_image = container_image or order.get("container_image")
+    effective_engine = container_engine or order.get("container_engine")
     allowed_extra = list(order.get("allowed_commands") or []) + list(allowed_commands or [])
 
-    logger.info(f"Running Builder with {relpath(workorder_path)} ...")
-    build_cmd = [
-        sys.executable,
-        "-m",
-        "civilization",
-        "--workspace",
-        str(workspace),
-        "build",
-        str(workorder_path),
-    ]
-    if effective_sandbox:
-        build_cmd.append("--sandbox")
-    for name in allowed_extra:
-        build_cmd += ["--allow-command", name]
-    result = _run_stage(build_cmd)
-    build_report = read_json(workspace / f"{repo_name}-build-report.json") or {}
-    build_status = build_report.get("status") if isinstance(build_report, dict) else None
-    if result["exit_code"] != 0 or build_status not in ("committed", "no_changes"):
+    existing_build_report = read_json(workspace / f"{repo_name}-build-report.json")
+    previous_build = _last_stage(previous if isinstance(previous, dict) else None, "build")
+    skip_build = bool(
+        resume
+        and previous_build
+        and previous_build.get("status") == "ok"
+        and isinstance(existing_build_report, dict)
+        and existing_build_report.get("status") in ("committed", "no_changes")
+    )
+    if skip_build and existing_build_report.get("status") == "committed":
+        skip_build = _head_matches(repo_dir, existing_build_report.get("commit"))
+
+    if skip_build:
+        build_report = existing_build_report
+        logger.info(f"Resume: reusing build result ({build_report.get('status')})")
         add_stage(
             "build",
-            "failed",
-            exit_code=result["exit_code"],
-            build_status=build_status,
-            stderr=result["stderr"],
-            stdout=result["stdout"],
+            "resumed",
+            build_status=build_report.get("status"),
+            commit=build_report.get("commit"),
+            sandbox=effective_sandbox,
+            container_sandbox=effective_container,
         )
-        return finish(PipelineStatus.BUILD_FAILED)
-    add_stage("build", "ok", build_status=build_status, seconds=result["seconds"], sandbox=effective_sandbox)
+    else:
+        logger.info(f"Running Builder with {relpath(workorder_path)} ...")
+        build_cmd = [
+            sys.executable,
+            "-m",
+            "civilization",
+            "--workspace",
+            str(workspace),
+            "build",
+            str(workorder_path),
+        ]
+        if effective_sandbox:
+            build_cmd.append("--sandbox")
+        if effective_container:
+            build_cmd.append("--container-sandbox")
+            if effective_image:
+                build_cmd += ["--container-image", str(effective_image)]
+            if effective_engine:
+                build_cmd += ["--container-engine", str(effective_engine)]
+        for name in allowed_extra:
+            build_cmd += ["--allow-command", name]
+        result = _run_stage(build_cmd)
+        build_report = read_json(workspace / f"{repo_name}-build-report.json") or {}
+        build_status = build_report.get("status") if isinstance(build_report, dict) else None
+        if result["exit_code"] != 0 or build_status not in ("committed", "no_changes"):
+            add_stage(
+                "build",
+                "failed",
+                exit_code=result["exit_code"],
+                build_status=build_status,
+                stderr=result["stderr"],
+                stdout=result["stdout"],
+            )
+            return finish(PipelineStatus.BUILD_FAILED)
+        add_stage(
+            "build",
+            "ok",
+            build_status=build_status,
+            seconds=result["seconds"],
+            sandbox=effective_sandbox,
+            container_sandbox=effective_container,
+        )
 
     # ---------- Stage 3: REVIEW ----------
-    logger.info("Running Reviewer ...")
-    review_cmd = [
-        sys.executable,
-        "-m",
-        "civilization",
-        "--workspace",
-        str(workspace),
-        "review",
-        repo_name,
-        "--base",
-        resolved_base,
-        "--test-timeout",
-        str(order.get("command_timeout", 600)),
-    ]
-    if effective_sandbox:
-        review_cmd.append("--sandbox")
-    for name in allowed_extra:
-        review_cmd += ["--allow-command", name]
-    for command in order.get("commands", []):
-        review_cmd += ["--test-command", command]
-    result = _run_stage(review_cmd)
-    review_report = read_json(workspace / f"{repo_name}-review-report.json") or {}
-    verdict = review_report.get("verdict") if isinstance(review_report, dict) else None
-    if result["exit_code"] == 0 and verdict == "APPROVE":
-        add_stage("review", "approved", verdict=verdict, seconds=result["seconds"])
-    elif result["exit_code"] == 2 or verdict == "REQUEST_CHANGES":
+    existing_review_report = read_json(workspace / f"{repo_name}-review-report.json")
+    previous_review = _last_stage(previous if isinstance(previous, dict) else None, "review")
+    skip_review = bool(
+        resume
+        and previous_status == PipelineStatus.AWAITING_HUMAN_APPROVAL.value
+        and previous_review
+        and previous_review.get("status") in ("approved", "resumed")
+        and isinstance(existing_review_report, dict)
+        and existing_review_report.get("verdict") == "APPROVE"
+        and existing_review_report.get("blocking_count", 0) == 0
+    )
+
+    if skip_review:
+        review_report = existing_review_report
+        logger.info("Resume: reusing APPROVE review result")
         add_stage(
             "review",
-            "changes_requested",
-            verdict=verdict,
-            stdout=result["stdout"],
-            seconds=result["seconds"],
+            "resumed",
+            verdict=review_report.get("verdict"),
+            sandbox=effective_sandbox,
+            container_sandbox=effective_container,
         )
-        return finish(PipelineStatus.CHANGES_REQUESTED)
     else:
-        add_stage(
+        logger.info("Running Reviewer ...")
+        review_cmd = [
+            sys.executable,
+            "-m",
+            "civilization",
+            "--workspace",
+            str(workspace),
             "review",
-            "failed",
-            exit_code=result["exit_code"],
-            verdict=verdict,
-            stderr=result["stderr"],
-            stdout=result["stdout"],
-        )
-        return finish(PipelineStatus.REVIEW_FAILED)
+            repo_name,
+            "--base",
+            resolved_base,
+            "--test-timeout",
+            str(order.get("command_timeout", 600)),
+        ]
+        if effective_sandbox:
+            review_cmd.append("--sandbox")
+        if effective_container:
+            review_cmd.append("--container-sandbox")
+            if effective_image:
+                review_cmd += ["--container-image", str(effective_image)]
+            if effective_engine:
+                review_cmd += ["--container-engine", str(effective_engine)]
+        for name in allowed_extra:
+            review_cmd += ["--allow-command", name]
+        for command in order.get("commands", []):
+            review_cmd += ["--test-command", command]
+        result = _run_stage(review_cmd)
+        review_report = read_json(workspace / f"{repo_name}-review-report.json") or {}
+        verdict = review_report.get("verdict") if isinstance(review_report, dict) else None
+        if result["exit_code"] == 0 and verdict == "APPROVE":
+            add_stage(
+                "review",
+                "approved",
+                verdict=verdict,
+                seconds=result["seconds"],
+                sandbox=effective_sandbox,
+                container_sandbox=effective_container,
+            )
+        elif result["exit_code"] == 2 or verdict == "REQUEST_CHANGES":
+            add_stage(
+                "review",
+                "changes_requested",
+                verdict=verdict,
+                stdout=result["stdout"],
+                seconds=result["seconds"],
+            )
+            return finish(PipelineStatus.CHANGES_REQUESTED)
+        else:
+            add_stage(
+                "review",
+                "failed",
+                exit_code=result["exit_code"],
+                verdict=verdict,
+                stderr=result["stderr"],
+                stdout=result["stdout"],
+            )
+            return finish(PipelineStatus.REVIEW_FAILED)
 
     # ---------- Stage 4: HUMAN GATE ----------
     patch = build_report.get("patch") if isinstance(build_report, dict) else None

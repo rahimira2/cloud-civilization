@@ -100,6 +100,20 @@ def run_doctor(
             )
         )
 
+    # Optional container sandbox engine
+    engine_path = which("docker") or which("podman")
+    if engine_path:
+        checks.append(_check("container", "ok", f"engine available: {engine_path}", required=False))
+    else:
+        checks.append(
+            _check(
+                "container",
+                "warn",
+                "docker/podman not found on PATH; container sandbox unavailable",
+                required=False,
+            )
+        )
+
     # Workspace writability
     try:
         workspace.mkdir(parents=True, exist_ok=True)

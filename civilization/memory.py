@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -22,6 +23,245 @@ DEFAULT_MEMORY_DIR = ROOT / "memory"
 MEMORY_DIR_ENV = "CLOUD_CIVILIZATION_MEMORY_DIR"
 MEMORY_FILE_NAME = "civilization-memory.json"
 LESSONS_FILE_NAME = "LESSONS.md"
+
+LANGUAGE_BY_EXT = {
+    ".py": "python",
+    ".pyi": "python",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".go": "go",
+    ".rs": "rust",
+    ".java": "java",
+    ".kt": "kotlin",
+    ".rb": "ruby",
+    ".php": "php",
+    ".cs": "csharp",
+    ".c": "c",
+    ".h": "c",
+    ".cpp": "cpp",
+    ".hpp": "cpp",
+    ".swift": "swift",
+    ".dart": "dart",
+    ".sh": "shell",
+    ".vue": "vue",
+    ".svelte": "svelte",
+}
+
+LESSON_CATEGORY_KEYWORDS = {
+    "security": (
+        "secret", "token", "password", "credential", "vulnerab", "security", "injection",
+        "auth", "permission", "sandbox", "xss", "csrf", "encrypt", "tls", "certificate",
+    ),
+    "tests": ("test", "pytest", "unittest", "coverage", "assert", "flaky", "fixture"),
+    "build": (
+        "build", "compile", "install", "dependency", "dependencies", "lockfile", "package",
+        "npm", "pip", "go.mod", "cargo", "version", "toolchain", "runtime",
+    ),
+    "ci": ("ci", "workflow", "github actions", "pipeline", "lint", "ruff", "eslint"),
+    "docs": ("readme", "docs", "documentation", "license", "comment", "changelog"),
+    "git": ("git", "branch", "commit", "rebase", "merge", "push", "fork", "pull request", " pr "),
+    "performance": ("performance", "slow", "optimi", "memory leak", "cache", "latency"),
+    "review": ("review", "feedback", "maintainer", "requested changes", "comment"),
+}
+
+LANGUAGE_KEYWORDS = {
+    "python": ("python", "pytest", "pip", "pyproject", ".py"),
+    "javascript": ("javascript", "node", "npm", "yarn", "pnpm", "eslint", ".js", ".jsx"),
+    "typescript": ("typescript", "tsc", "tsconfig", ".ts", ".tsx"),
+    "go": ("golang", "go test", "go build", "go.mod", "goroutine", ".go"),
+    "rust": ("rust", "cargo", "rustc", ".rs"),
+    "java": ("java ", "maven", "gradle", ".java"),
+    "kotlin": ("kotlin", ".kt"),
+    "ruby": ("ruby", "bundler", ".rb"),
+    "php": ("php", "composer", ".php"),
+    "csharp": ("csharp", "dotnet", ".cs"),
+    "cpp": ("c++", "cmake", "clang", ".cpp"),
+    "swift": ("swift", ".swift"),
+    "dart": ("dart", "flutter", ".dart"),
+    "shell": ("bash", "shell", ".sh"),
+}
+
+_STOPWORDS = {
+    "the", "and", "for", "with", "that", "this", "from", "into", "when", "then", "than",
+    "use", "used", "using", "always", "never", "should", "must", "before", "after", "are",
+    "was", "were", "will", "not", "but", "all", "any", "can", "its", "it's", "has", "have",
+    "had", "only", "also", "make", "made", "add", "added", "run", "running",
+}
+
+
+def classify_lesson(text: str) -> str:
+    """Assign a coarse category to a lesson from keyword matches."""
+    lowered = (text or "").lower()
+    best = "general"
+    best_score = 0
+    for category, keywords in LESSON_CATEGORY_KEYWORDS.items():
+        score = sum(lowered.count(keyword) for keyword in keywords)
+        if score > best_score:
+            best, best_score = category, score
+    return best
+
+
+def infer_languages(text: str) -> list[str]:
+    """Return languages mentioned in *text* in a stable order."""
+    lowered = (text or "").lower()
+    found = []
+    for language, keywords in LANGUAGE_KEYWORDS.items():
+        if any(keyword in lowered for keyword in keywords):
+            found.append(language)
+    return found
+
+
+def language_from_path(path: str) -> str | None:
+    """Map a file path to a coarse language name."""
+    suffix = Path(str(path)).suffix.lower()
+    return LANGUAGE_BY_EXT.get(suffix)
+
+
+def _tokens(text: str) -> list[str]:
+    return [
+        token
+        for token in re.findall(r"[a-z0-9_+#.-]+", (text or "").lower())
+        if len(token) >= 3 and token not in _STOPWORDS
+    ]
+
+
+def enrich_lesson(lesson, repo_name: str | None = None) -> dict:
+    """Return a normalized lesson dict with category/language/tags filled in."""
+    if isinstance(lesson, str):
+        raw = {"text": lesson}
+    elif isinstance(lesson, dict):
+        raw = dict(lesson)
+    else:
+        raw = {"text": str(lesson)}
+    text = str(raw.get("text", ""))
+    category = raw.get("category") or classify_lesson(text)
+    languages = infer_languages(text)
+    language = raw.get("language")
+    if isinstance(language, str):
+        language = language.strip().lower() or None
+    if not language and languages:
+        language = languages[0]
+    tags = []
+    for tag in list(raw.get("tags") or []) + languages + [category]:
+        value = str(tag).strip().lower()
+        if value and value not in tags:
+            tags.append(value)
+    item = {
+        "at": raw.get("at"),
+        "text": text,
+        "category": category,
+        "language": language,
+        "tags": tags,
+    }
+    if repo_name is not None:
+        item["repo_name"] = repo_name
+    return item
+
+
+def all_lessons(memory_dir=None, repo_name: str | None = None) -> list[dict]:
+    """Return every lesson across targets, enriched with metadata."""
+    data = load(memory_dir)
+    items: list[dict] = []
+    for name, entry in sorted(data.get("targets", {}).items()):
+        if repo_name and name != repo_name:
+            continue
+        for lesson in entry.get("lessons", []) or []:
+            item = enrich_lesson(lesson, repo_name=name)
+            if item.get("text"):
+                items.append(item)
+    return items
+
+
+def search_lessons(
+    query: str | None = None,
+    repo_name: str | None = None,
+    category: str | None = None,
+    language: str | None = None,
+    memory_dir=None,
+) -> list[dict]:
+    """Search lessons by free text, category, language, and/or target name."""
+    query = (query or "").strip().lower()
+    category_filter = (category or "").strip().lower()
+    language_filter = (language or "").strip().lower()
+    tokens = _tokens(query)
+
+    results: list[dict] = []
+    for item in all_lessons(memory_dir=memory_dir, repo_name=repo_name):
+        if category_filter and item["category"].lower() != category_filter:
+            continue
+        if language_filter:
+            item_langs = set(item["tags"])
+            inferred = infer_languages(item["text"])
+            if (
+                (item.get("language") or "").lower() != language_filter
+                and language_filter not in item_langs
+                and language_filter not in inferred
+            ):
+                continue
+        score = 0
+        if query:
+            haystack = " ".join(
+                [
+                    item["text"],
+                    item["category"],
+                    item["repo_name"],
+                    " ".join(item["tags"]),
+                ]
+            ).lower()
+            if query in haystack:
+                score += 2
+            for token in tokens:
+                score += haystack.count(token)
+            if score == 0:
+                continue
+        results.append({**item, "score": score})
+
+    results.sort(key=lambda item: (-item["score"], item["repo_name"], item.get("at") or "", item["text"]))
+    return results
+
+
+def relevant_lessons(
+    repo_name: str,
+    text: str = "",
+    language: str | None = None,
+    languages: list[str] | None = None,
+    categories: list[str] | None = None,
+    limit: int = 5,
+    memory_dir=None,
+) -> list[dict]:
+    """Rank collective lessons relevant to a target/language/category context."""
+    language_set = {value.lower() for value in (languages or []) if value}
+    if language:
+        language_set.add(language.lower())
+    category_set = {value.lower() for value in (categories or []) if value}
+    context_tokens = set(_tokens(text))
+
+    scored: list[dict] = []
+    for item in all_lessons(memory_dir=memory_dir):
+        score = 0.0
+        if item["repo_name"] == repo_name:
+            score += 3.0
+        item_langs = set(infer_languages(item["text"]))
+        if item.get("language"):
+            item_langs.add(item["language"].lower())
+        item_langs.update(item["tags"])
+        if language_set and language_set & item_langs:
+            score += 2.0
+        if category_set and item["category"].lower() in category_set:
+            score += 2.0
+        lesson_tokens = set(_tokens(item["text"]))
+        overlap = context_tokens & lesson_tokens
+        if overlap:
+            score += min(len(overlap), 4) * 0.5
+        if score > 0:
+            scored.append({**item, "score": round(score, 2)})
+
+    scored.sort(key=lambda item: (-item["score"], item["repo_name"], item.get("at") or "", item["text"]))
+    return scored[: max(0, limit)]
 
 
 def resolve_memory_dir(explicit=None) -> Path:
@@ -212,8 +452,15 @@ def sync_all(workspace=None, memory_dir=None, logger=None) -> list[str]:
     return synced
 
 
-def add_lesson(repo_name: str, text: str, memory_dir=None) -> dict:
-    """Record a lesson in the target record, event log, and LESSONS.md."""
+def add_lesson(
+    repo_name: str,
+    text: str,
+    category: str | None = None,
+    tags: list[str] | None = None,
+    language: str | None = None,
+    memory_dir=None,
+) -> dict:
+    """Record a categorized lesson in the target record, event log, and LESSONS.md."""
     data = load(memory_dir)
     entry = data["targets"].setdefault(
         repo_name,
@@ -224,14 +471,41 @@ def add_lesson(repo_name: str, text: str, memory_dir=None) -> dict:
             "lessons": [],
         },
     )
-    entry.setdefault("lessons", []).append({"at": now(), "text": text})
-    data["events"].append({"at": now(), "type": "lesson", "repo": repo_name, "detail": text})
+    enriched = enrich_lesson(
+        {
+            "at": now(),
+            "text": text,
+            "category": category,
+            "tags": tags,
+            "language": language,
+        }
+    )
+    lesson = {
+        "at": enriched["at"],
+        "text": enriched["text"],
+        "category": enriched["category"],
+        "language": enriched["language"],
+        "tags": enriched["tags"],
+    }
+    entry.setdefault("lessons", []).append(lesson)
+    data["events"].append(
+        {
+            "at": lesson["at"],
+            "type": "lesson",
+            "repo": repo_name,
+            "category": lesson["category"],
+            "detail": text,
+        }
+    )
     data["events"] = data["events"][-200:]
     save(data, memory_dir)
 
     lessons_path = lessons_file(memory_dir)
     lessons_path.parent.mkdir(parents=True, exist_ok=True)
-    line = f"- [{datetime.now(timezone.utc).date().isoformat()}] ({repo_name}) {text}\n"
+    line = (
+        f"- [{datetime.now(timezone.utc).date().isoformat()}] "
+        f"({repo_name}) [{lesson['category']}] {text}\n"
+    )
     if lessons_path.exists():
         with lessons_path.open("a", encoding="utf-8", newline="\n") as handle:
             handle.write(line)
@@ -265,9 +539,11 @@ def summary(memory_dir=None) -> dict:
                 "pr_url": publish.get("pr_url"),
             }
         )
+    lessons_all = all_lessons(memory_dir)
     return {
         "memory_file": relpath(memory_file(memory_dir)),
         "targets_count": len(data["targets"]),
         "events_count": len(data["events"]),
+        "lessons_count": len(lessons_all),
         "targets": targets,
     }

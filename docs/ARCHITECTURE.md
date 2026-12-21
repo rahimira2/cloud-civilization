@@ -17,22 +17,35 @@ flowchart TD
     CLI --> Loop
     CLI --> Memory
     CLI --> Doctor["doctor.py<br/>toolchain + auth checks"]
-    CLI --> Status["status.py<br/>workspace overview"]
+    CLI --> Status["status.py<br/>workspace overview + watch"]
+    CLI --> Drafter["drafter.py<br/>Work Order draft + context pack"]
+    CLI --> Cleanup["cleanup.py<br/>sandbox/lock/tmp cleanup"]
+    CLI --> Report["report.py<br/>HTML report + dashboard"]
 
     Scout["scout.py<br/>gh search"] -->|candidate repos| Loop
     Loop -->|analyze subprocess| Architect
     Loop --> Memory
 
     Architect["architect.py<br/>clone + graphify + scan"] -->|blueprint.json| Orchestrator
-    Orchestrator["orchestrator.py<br/>state machine"] -->|subprocess build| Builder
+    Orchestrator["orchestrator.py<br/>state machine + lock + resume"] -->|subprocess build| Builder
     Orchestrator -->|subprocess review| Reviewer
     Orchestrator --> Memory
+    Orchestrator --> Lock["lock.py<br/>workspace/.locks"]
+    Orchestrator --> Report
+    Orchestrator --> Notify["notify.py<br/>webhook + Telegram"]
 
-    Builder["builder.py<br/>apply Work Order"] -->|branch + patch + report| Orchestrator
-    Reviewer["reviewer.py<br/>diff audit + tests"] -->|review report| Orchestrator
+    Architect --> Drafter
+    Drafter -->|draft + context pack| Disk
+    Memory --> Drafter
 
-    Publisher["publisher.py<br/>gated fork/PR"] --> Memory
-    Memory["memory.py<br/>ledger + graph sync"] -->|memory/*.json| Disk[(memory/)]
+    Builder["builder.py<br/>apply Work Order + container"] -->|branch + patch + report| Orchestrator
+    Reviewer["reviewer.py<br/>full-file audit + tests"] -->|review report| Orchestrator
+
+    Publisher["publisher.py<br/>gated fork/PR + feedback"] --> Memory
+    Publisher --> Report
+    Publisher --> Notify
+    Memory["memory.py<br/>ledger + lessons + graph sync"] -->|memory/*.json| Disk[(memory/)]
+    Report --> Disk
 ```
 
 ### Modules
@@ -41,19 +54,24 @@ flowchart TD
 | :--- | :--- |
 | `civilization/cli.py` | Argparse CLI, common flags (`--workspace`, `--json`, `--verbose`), command dispatch, user-facing error handling |
 | `civilization/common.py` | Root/workspace resolution, atomic JSON I/O, safe relative paths, subprocess runner with timeout, Git hook disabling args, base-branch detection, GitHub URL parsing, logger, JSON emitter, `CivilizationError` |
-| `civilization/sandbox.py` | Credential environment scrubbing, isolated HOME/TMP layout, executable allowlist and shell-operator policy for untrusted commands |
+| `civilization/sandbox.py` | Credential environment scrubbing, isolated HOME/TMP layout, executable allowlist and shell-operator policy, Docker/Podman container command builder (`--network=none`, `/work` bind mount, tmpfs `/tmp`) |
 | `civilization/state.py` | `PipelineStatus` enum and validated state transitions |
-| `civilization/workorder.py` | Work Order schema validation, safe path checks, loading |
+| `civilization/workorder.py` | Work Order schema validation (protected files, size/binary limits, container fields), safe path checks, loading |
 | `civilization/scout.py` | GitHub repository search through `gh search repos` |
-| `civilization/architect.py` | Acquire target (graphify clone or git fallback), optional graph extraction, structural scan, Completion Blueprint |
-| `civilization/builder.py` | Execute a Work Order: branch, write/delete files, verify commands under env scrub/sandbox, rollback, commit, patch, report |
-| `civilization/reviewer.py` | Diff parsing, secret/risky-code/hygiene/scope/metadata findings, scrubbed/sandboxed test command execution, verdict |
-| `civilization/orchestrator.py` | Analyze -> Build -> Review -> human gate, forwarding sandbox/allowlist options, persistent pipeline state, memory sync |
-| `civilization/publisher.py` | Publication gates, duplicate PR state checks, optional auto-rebase, fork management, force-with-lease branch push to fork, PR creation with draft/labels/reviewers, publication report |
+| `civilization/architect.py` | Acquire target (graphify clone or git fallback), optional graph extraction, structural scan, Completion Blueprint (with injected relevant lessons) |
+| `civilization/builder.py` | Execute a Work Order: branch, write/delete files, verify commands under env scrub/sandbox/container, size+binary+protected-path guards, rollback, commit, patch, report |
+| `civilization/reviewer.py` | Diff parsing, full-file secret/code scan, hygiene/scope/metadata findings, scrubbed/sandboxed/containerized test command execution, relevant lessons + PR feedback, verdict |
+| `civilization/orchestrator.py` | Analyze -> Build -> Review -> human gate, per-target workspace locks, resume/retry from last good stage, forwarding sandbox/allowlist/container options, persistent pipeline state, memory sync, HTML reports + notifications |
+| `civilization/publisher.py` | Publication gates, duplicate PR state checks, existing open PR update (`gh pr edit`), optional auto-rebase, fork management, force-with-lease branch push to fork, PR creation with draft/labels/reviewers, PR feedback fetch, reports + notifications |
+| `civilization/lock.py` | Per-target lock files with pid/token, live/dead/corrupt/stale detection, force unlock |
+| `civilization/cleanup.py` | Remove `.sandbox/*`, stale `.locks/*`, and stray `*.tmp` files (all or one target), report freed bytes |
+| `civilization/drafter.py` | Draft Work Order skeleton (`files: []`, `commands: []`, `draft: true`) + Markdown context pack from a Blueprint, lessons and PR feedback |
+| `civilization/report.py` | Escaped static HTML target report (`<repo>-report.html`) and workspace `dashboard.html` |
+| `civilization/notify.py` | Optional webhook / Telegram delivery on terminal pipeline status and publish; never raises |
 | `civilization/loop.py` | One Scout -> filter -> Architect sweep (and optional pipeline for targets with a Work Order) |
-| `civilization/memory.py` | Collective memory ledger, per-target artifact sync, lessons, optional graphify global graph mirror |
-| `civilization/doctor.py` | Environment diagnostics: Python, git, gh, gh auth, graphify, workspace, memory, Work Orders |
-| `civilization/status.py` | Collect and print pipeline/build/review/publish status and next actions per target |
+| `civilization/memory.py` | Collective memory ledger, per-target artifact sync, categorized/language-tagged lessons, search and relevance ranking, optional graphify global graph mirror |
+| `civilization/doctor.py` | Environment diagnostics: Python, git, gh, gh auth, graphify, optional container engine, workspace, memory, Work Orders |
+| `civilization/status.py` | Collect and print pipeline/build/review/publish status and next actions per target; `--watch` refresh, `--dashboard` HTML |
 
 ## Pipeline State Machine
 
@@ -105,6 +123,34 @@ Setting the same status again is treated as idempotent. Any other transition rai
 The Orchestrator exits `0` only when the pipeline reaches `awaiting_human_approval`; all other
 outcomes exit `1`.
 
+### Locks, resume and cleanup
+
+- **Workspace lock**: `orchestrate`/`resume` acquire `<workspace>/.locks/<repo_name>.lock`
+  (JSON with `pid`, `token`, `command`, `acquired_at`, created with `O_CREAT|O_EXCL`) before
+  reading or writing pipeline state and release it in a `finally` block. A conflicting live
+  lock raises `WorkspaceLockedError` without touching the pipeline. A lock is considered stale
+  when it is older than `--lock-stale-seconds` (default 21600), a corrupt lock is older than
+  30 seconds, or its recorded pid is no longer alive; `--force-unlock` breaks any lock. A
+  handle only deletes the lock file if its own token still matches.
+- **Resume / retry**: `resume <repo>` (alias `retry`) reads the existing pipeline state and
+  reuses stages that completed before the failure: an existing blueprint is reused instead of
+  re-running Architect (unless `--force-analyze`), a committed build is reused instead of
+  re-running Builder, and `resumed` stages are recorded in `stages`. The state records
+  `resumed_from`. Missing pipeline state raises an error.
+- **Cleanup**: `cleanup [repo_name]` removes `workspace/.sandbox/<repo_name>` (or every sandbox
+  when no repo is given), `.locks/*.lock` files that are stale, and `*.tmp` files (`<repo>*.tmp`
+  when scoped). `repo_name` is validated as a plain directory name so scoped cleanup cannot
+  escape the workspace. Paths in the report are workspace-relative and include `repo_name`,
+  `removed`, `removed_count`, `freed_bytes`, and `workspace`.
+- **HTML reports/dashboard**: `report.py` renders escaped static HTML from the workspace
+  artifacts; the Orchestrator and Publisher regenerate `<repo>-report.html` and
+  `dashboard.html` on terminal outcomes, and `status --dashboard`/`report` can do the same on
+  demand. Only `http(s)` URLs become links.
+- **Notifications**: on every terminal `orchestrate` outcome and on `publish`, `notify.py` sends
+  the status payload to `CLOUD_CIVILIZATION_NOTIFY_WEBHOOK` and/or Telegram
+  (`CLOUD_CIVILIZATION_TELEGRAM_BOT_TOKEN` + `CLOUD_CIVILIZATION_TELEGRAM_CHAT_ID`). Without
+  configuration it is a no-op; request failures are recorded and logged, not raised.
+
 ## Workspace Artifacts
 
 All generated state lives under the workspace (default: `<repo>/workspace`, or the value of
@@ -114,13 +160,19 @@ All generated state lives under the workspace (default: `<repo>/workspace`, or t
 | :--- | :--- | :--- |
 | `<name>/` | Architect | Cloned target repository (working branch created by Builder) |
 | `<name>/graphify-out/graph.json` | graphify (optional) | Structural code graph |
-| `<name>-blueprint.json` | Architect | Summary, statistics, gaps, proposed steps, evidence, graph nodes/cycles |
-| `<name>-build-report.json` | Builder | Status, steps with command results, written/removed files, commit, patch path, rollback flag |
+| `<name>-blueprint.json` | Architect | Summary, statistics, gaps, proposed steps, evidence, graph nodes/cycles, relevant lessons |
+| `<name>-build-report.json` | Builder | Status, steps with command results, written/removed files, commit, patch path, rollback flag, sandbox/container metadata |
 | `<name>-<branch>.patch` | Builder | Full `git format-patch` output for the commit (slashes in branch replaced with `-`) |
-| `<name>-review-report.json` | Reviewer | Changed files, stats, findings, blocking count, test results, verdict, resolved base |
-| `<name>-pipeline.json` | Orchestrator / Publisher | Status, repo URL, base, timestamps, stage history |
-| `<name>-publish-report.json` | Publisher | Upstream, fork, branch, base, PR URL/number, approval and publication time |
-| `<name>-pr-body.md` | Publisher | PR body written when creating a PR (unless an open PR already exists) |
+| `<name>-review-report.json` | Reviewer | Changed files, stats, findings, blocking count, test results, verdict, resolved base, full-scan files, relevant lessons, PR feedback |
+| `<name>-workorder-draft.json` | Draft assistant | Blueprint-derived Work Order skeleton (`files: []`, `commands: []`, `draft: true`, `pr_draft: true`, `context`) |
+| `<name>-context-pack.md` | Draft assistant | Human-readable Markdown context pack (gaps, steps, evidence, lessons, PR feedback, next steps) |
+| `<name>-pr-feedback.json` | Publisher (`feedback`) | PR number/title/state, comments/reviews with author/state/source/body/url, `changes_requested`, counts |
+| `<name>-report.html` | Report / Orchestrator / Publisher | Escaped static HTML report for one target |
+| `dashboard.html` | Report / Orchestrator / Publisher / Status | Workspace-wide dashboard linking each target report |
+| `<name>-pipeline.json` | Orchestrator / Publisher | Status, repo URL, base, timestamps, stage history, `resumed_from` |
+| `<name>-publish-report.json` | Publisher | Upstream, fork, branch, base, PR URL/number, approval/publication time, `updated_existing`, labels, reviewers, notifications |
+| `<name>-pr-body.md` | Publisher | PR body written when creating a PR (or updating an existing open PR) |
+| `.locks/<name>.lock` | Lock | Active per-target pipeline lock (pid, token, command, acquired_at) |
 | `.sandbox/<name>/` | Builder / Reviewer | Isolated `home/`, `tmp/`, `cache/`, and Go cache directories used when `--sandbox` is enabled |
 | `last-sweep.json` | Loop | Last Scout sweep summary and selected targets |
 
@@ -144,6 +196,23 @@ Lessons are appended to both the target record/events and `memory/LESSONS.md`. I
 `graphify-out/graph.json` exists and the `graphify` CLI is available, the graph is mirrored
 into graphify's global graph with `graphify global add <graph> --as <repo_name>`.
 
+Each lesson is enriched on write and on read (legacy string/plain lessons included) with
+`category`, `language`, and `tags`:
+
+- `category` is inferred by keywords (`security`, `tests`, `build`, `ci`, `docs`, `git`,
+  `performance`, `review`, `general`) unless explicitly provided (`memory add-lesson --category`).
+- `language` is inferred from the lesson text and target repository file suffixes unless
+  provided (`--language`); `tags` includes category, language, and any `--tag` values
+  (deduplicated).
+- `memory search [query]` filters by `--repo`, `--category`, `--language`, and ranks lessons by
+  keyword overlap (`--limit`, default 10). The CLI plain output shows `[category] (repo)` and
+  JSON includes the full enriched lesson records.
+- `relevant_lessons(repo_name, text=..., languages=..., categories=..., limit=...)` ranks the
+  ledger for a target: same repository `+3`, matching language `+2`, matching category `+2`,
+  token overlap up to `+2`. The top matches are injected into blueprints
+  (`architect.py`), review reports (`reviewer.py`), and the draft assistant's draft/context
+  pack (`drafter.py`). `memory summary` includes `lessons_count`.
+
 Set `CLOUD_CIVILIZATION_MEMORY_DIR` to redirect the ledger (used by the test suite to avoid
 touching the real memory files).
 
@@ -155,12 +224,16 @@ The package contains deterministic tooling:
 - Graphify invocation and fallback behavior.
 - Regex-based structural scanning and heuristic review rules.
 - Work Order validation, file application, command execution, rollback, commit and patch.
-- State transitions, memory sync, fork/PR mechanics.
+- Work Order validation, `<name>-workorder-draft.json` skeletons, context packs, HTML reports
+  and dashboards, and notifications.
+- State transitions, memory sync, fork/PR mechanics, PR feedback retrieval, and locks.
 
 The package does **not** call an LLM. Producing a Work Order (choosing a repair, writing the
 new file contents, selecting verification commands, writing the commit message and PR body) is
-the job of an agent or human. The Work Orders under `workorders/` are checked-in artifacts from
-the reference deployment and can be replayed against their targets.
+the job of an agent or human. `draft` only derives a skeleton (empty `files`/`commands` plus
+blueprint/lessons/feedback context) to make that authoring step easier. The Work Orders under
+`workorders/` are checked-in artifacts from the reference deployment and can be replayed
+against their targets.
 
 ## Safety Model
 
@@ -168,36 +241,56 @@ the reference deployment and can be replayed against their targets.
    contain `.`/`..` segments or NUL bytes, and must resolve inside the target repository.
 2. **Declared scope** (`builder.py`): only paths listed in the Work Order are written, deleted
    and staged. New untracked files are removed on rollback; tracked files are restored with
-   `git reset --hard HEAD`.
-3. **Environment scrubbing** (`sandbox.py`): Builder and Reviewer commands always receive a
+   `git reset --hard HEAD`. Protected files (CI workflows under `.github/workflows` and
+   `.github/actions`, `package.json`, `package-lock.json`, `go.mod`, `go.sum`, `pyproject.toml`,
+   requirements files, `Dockerfile*`, `Makefile*`) are refused for both writes and deletions
+   unless the Work Order sets `"allow_protected_files": true`.
+3. **Content limits** (`workorder.py` / `builder.py`): binary content (NUL bytes) is refused for
+   inline content and `from` templates. Every file must stay within `max_file_size_kb` (default
+   `1024`), enforced at validation and again at write time before mutation; violations fail and
+   roll back.
+4. **Environment scrubbing** (`sandbox.py`): Builder and Reviewer commands always receive a
    copy of the environment with credential-like variables removed (GitHub, npm, PyPI, AWS,
    Azure, OpenAI/Anthropic/Gemini, SSH agent, kubeconfig, and `TOKEN`/`SECRET`/`PASSWORD`/
    `API_KEY`/`AUTH` token patterns).
-4. **Sandbox mode** (`--sandbox` or Work Order `"sandbox": true`): commands are split on
+5. **Sandbox mode** (`--sandbox` or Work Order `"sandbox": true`): commands are split on
    unquoted `&&` and each executable must be in the allowlist (extendable via
    `--allow-command` / `allowed_commands`). Redirection, pipes, command substitution,
    background `&`, `;`, and newlines are rejected; sensitive env assignments are refused;
    `HOME`/`USERPROFILE`, `TMP`/`TEMP`, XDG, npm/pip/Go caches are redirected under
    `workspace/.sandbox/<repo>/`. This is defense-in-depth, not OS/container isolation.
-5. **Git hook isolation** (`common.hooks_disabled_args`): Builder, Reviewer and Publisher Git
+6. **Container sandbox** (`--container-sandbox` or Work Order `"container_sandbox": true`):
+   verification/test commands run in Docker or Podman (`--container-engine auto|docker|podman`,
+   default `python:3.12-slim`) with `--rm --network=none`, the repo bind-mounted at `/work`,
+   `--tmpfs /tmp`, `HOME=/tmp`, `TMPDIR=/tmp`, `CI=true`, and `--user uid:gid` on POSIX. The
+   engine is resolved up front so a missing engine fails closed before any mutation. The
+   repository mount stays read-write and the container shares one network namespace; it is not
+   a VM.
+7. **Git hook isolation** (`common.hooks_disabled_args`): Builder, Reviewer and Publisher Git
    commands pass `-c core.hooksPath=<empty dir inside .git>` and `-c core.fsmonitor=false`,
    preventing untrusted repository hooks or fsmonitor commands from executing.
-6. **Fail closed** (`builder.py`): verification failure aborts before commit; if the commit is
+8. **Fail closed** (`builder.py`): verification failure aborts before commit; if the commit is
    not produced the report status is `failed` or `failed_verification` and the exit code is `1`.
-7. **Review gate** (`reviewer.py`): critical/high findings block approval. Secrets, sensitive
+9. **Review gate** (`reviewer.py`): critical/high findings block approval. Secrets, sensitive
    files, `eval`/shell injection patterns, disabled TLS verification, and failing test commands
-   are treated as blocking.
-8. **Human gate** (`orchestrator.py`): the pipeline stops at `awaiting_human_approval` and has
-   no code path that pushes or opens PRs.
-9. **Publication gates** (`publisher.py`): `--approved` is required; pipeline status must be
-   `awaiting_human_approval`; review must be `APPROVE` with `blocking_count == 0`; the current
-   branch and clean working tree must match. Existing PRs for the same head branch are checked
-   across open/closed/merged states before any fork or push: an open PR is reused, while merged
-   or closed PRs cause a refusal. The base branch must exist, be ahead-checked, and either match
-   `origin` or be rebased with `--auto-rebase` (conflicts abort the rebase and fail closed). An
-   existing fork must actually be a fork of the target upstream. The Publisher pushes with
-   `--force-with-lease` to the `fork` remote (never to `origin`) and can create draft PRs with
-   labels and reviewers.
+   are treated as blocking. The Reviewer scans the **full contents** of every existing changed
+   file (up to `512 KiB`, skipping binary files), not just added diff hunks, so pre-existing
+   secrets in touched files are caught too.
+10. **Human gate** (`orchestrator.py`): the pipeline stops at `awaiting_human_approval` and has
+    no code path that pushes or opens PRs.
+11. **Publication gates** (`publisher.py`): `--approved` is required; pipeline status must be
+    `awaiting_human_approval`; review must be `APPROVE` with `blocking_count == 0`; the current
+    branch and clean working tree must match. Existing PRs for the same head branch are checked
+    across open/closed/merged states before any fork or push: an open PR is reused and updated
+    (`gh pr edit` for title/body/labels/reviewers) unless `--no-update-existing`, while merged
+    or closed PRs cause a refusal. The base branch must exist, be ahead-checked, and either match
+    `origin` or be rebased with `--auto-rebase` (conflicts abort the rebase and fail closed). An
+    existing fork must actually be a fork of the target upstream. The Publisher pushes with
+    `--force-with-lease` to the `fork` remote (never to `origin`) and can create draft PRs with
+    labels and reviewers. Reports and notifications are emitted on success.
+12. **Concurrency** (`lock.py`): a per-target lock blocks concurrent `orchestrate`/`resume` runs
+    on the same repository name; live locks require `--force-unlock`, stale locks are taken
+    over automatically.
 
 ## Error Handling and Exit Codes
 
@@ -205,10 +298,11 @@ the reference deployment and can be replayed against their targets.
 | :--- | :--- |
 | `scout`, `analyze`, `loop`, `status` | `0` on success (Scout failures are logged and return an empty result); `1` on unexpected user-facing error |
 | `doctor` | `0` when all required checks pass (warnings/degraded allowed); `1` when a required check fails |
-| `build` | `0` for `committed`, `no_changes`, or `dry_run`; `1` for validation, sandbox policy, runtime, or verification failures |
-| `review` | `0` for `APPROVE`; `2` for `REQUEST_CHANGES`; `1` for fatal errors or sandbox policy rejection |
-| `orchestrate` | `0` only for `awaiting_human_approval`; `1` for any other terminal pipeline status |
+| `build` | `0` for `committed`, `no_changes`, or `dry_run`; `1` for validation, sandbox/container policy, runtime, size/binary or verification failures |
+| `review` | `0` for `APPROVE`; `2` for `REQUEST_CHANGES`; `1` for fatal errors or sandbox/container policy rejection |
+| `orchestrate`, `resume`, `retry` | `0` only for `awaiting_human_approval`; `1` for any other terminal pipeline status or a live lock conflict |
 | `publish` | `0` for a published/dry-run/already-published result; `1` when a gate refuses, a base advanced without `--auto-rebase`, a duplicate PR exists, or a command fails |
+| `draft`, `cleanup`, `report`, `feedback` | `0` on success; `1` on error (missing blueprint, invalid repo name, failed `gh pr view`, etc.) |
 | `memory` | `0` on success; `1` on error (for example, showing an unknown target) |
 
 With `--json`, structured results are printed to stdout. Log lines go to stderr in JSON mode
@@ -225,5 +319,10 @@ so stdout stays machine-readable. User-facing errors are reported as
   `civilization/architect.py`.
 - **Sandbox policy**: extend `DEFAULT_ALLOWED_COMMANDS` / `SENSITIVE_EXACT` /
   `SENSITIVE_TOKEN_RE` in `civilization/sandbox.py`, or add `allowed_commands` to a Work Order.
+- **PR feedback**: `publish` writes `workspace/<repo>-pr-feedback.json`; the Reviewer surfaces
+  it as `pr_feedback`, the Draft assistant includes it (and switches to
+  `civilization/followup-*` when `changes_requested` is true), and `draft --no-feedback`
+  excludes it.
 - **Scheduling**: run `python -m civilization loop` from cron, Task Scheduler, or an agent
-  automation; use `--workspace` to isolate runs.
+  automation; use `--workspace` to isolate runs. Notifications let you watch `status --watch`
+  or receive webhook/Telegram pushes instead of polling.

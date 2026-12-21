@@ -1,4 +1,5 @@
 {
+  "allow_protected_files": true,
   "repo_name": "epalmans-helpwanted",
   "target_repo": "https://github.com/epalmans/helpwanted",
   "fork_name": "helpwanted-epalmans",

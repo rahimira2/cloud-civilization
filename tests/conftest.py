@@ -23,6 +23,13 @@ def run_git(cwd, *args: str, check: bool = True):
 def isolated_memory_dir(tmp_path, monkeypatch):
     """Keep tests from touching the repository's real collective memory."""
     monkeypatch.setenv("CLOUD_CIVILIZATION_MEMORY_DIR", str(tmp_path / "memory"))
+    for name in (
+        "CLOUD_CIVILIZATION_NOTIFY_WEBHOOK",
+        "CLOUD_CIVILIZATION_TELEGRAM_BOT_TOKEN",
+        "CLOUD_CIVILIZATION_TELEGRAM_CHAT_ID",
+        "CLOUD_CIVILIZATION_CONTAINER_ENGINE",
+    ):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture

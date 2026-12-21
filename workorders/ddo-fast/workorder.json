@@ -1,4 +1,5 @@
 {
+  "allow_protected_files": true,
   "repo_name": "ddo-fast",
   "target_repo": "https://github.com/ddo/fast",
   "fork_name": "fast-ddo",

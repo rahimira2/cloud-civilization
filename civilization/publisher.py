@@ -6,7 +6,8 @@ import json
 import re
 import time
 
-from . import memory
+from . import memory, notify
+from . import report as report_module
 from .common import (
     ROOT,
     CivilizationError,
@@ -139,6 +140,109 @@ def wait_for_fork(
     return False, last[0], last[1]
 
 
+def fetch_feedback(
+    repo_name: str,
+    upstream: str | None = None,
+    pr_number: int | None = None,
+    workspace=None,
+    logger: Logger | None = None,
+) -> tuple[int, dict]:
+    """Read PR comments/reviews from GitHub and save them for the next cycle."""
+    workspace = resolve_workspace(workspace)
+    logger = logger or Logger(prefix="PUBLISHER")
+    publish = read_json(workspace / f"{repo_name}-publish-report.json") or {}
+    if not isinstance(publish, dict):
+        publish = {}
+    upstream = upstream or publish.get("upstream")
+    if pr_number is None:
+        pr_number = publish.get("pr_number")
+    if not upstream or not pr_number:
+        raise PublisherError(
+            f"no published PR recorded for '{repo_name}'; pass --upstream and --pr-number"
+        )
+
+    code, out, err = _run(
+        [
+            "gh",
+            "pr",
+            "view",
+            str(pr_number),
+            "--repo",
+            upstream,
+            "--json",
+            "number,url,title,state,comments,reviews",
+        ],
+        timeout=120,
+    )
+    if code != 0:
+        raise PublisherError(
+            f"could not read PR #{pr_number} from {upstream}: {err.strip() or out.strip()}"
+        )
+    try:
+        data = json.loads(out or "{}")
+    except json.JSONDecodeError as exc:
+        raise PublisherError(f"could not parse gh pr view output for PR #{pr_number}") from exc
+
+    def author_login(entry) -> str:
+        author = entry.get("author")
+        if isinstance(author, dict):
+            return str(author.get("login") or "unknown")
+        return str(author or "unknown")
+
+    items = []
+    for comment in data.get("comments") or []:
+        if not isinstance(comment, dict):
+            continue
+        items.append(
+            {
+                "source": "comment",
+                "author": author_login(comment),
+                "state": None,
+                "body": comment.get("body") or "",
+                "at": comment.get("createdAt"),
+                "url": comment.get("url"),
+            }
+        )
+    for review in data.get("reviews") or []:
+        if not isinstance(review, dict):
+            continue
+        items.append(
+            {
+                "source": "review",
+                "author": author_login(review),
+                "state": review.get("state"),
+                "body": review.get("body") or "",
+                "at": review.get("submittedAt"),
+                "url": review.get("url"),
+            }
+        )
+    items.sort(key=lambda item: item.get("at") or "")
+    changes_requested = any(
+        str(item.get("state") or "").upper() == "CHANGES_REQUESTED" for item in items
+    )
+    feedback = {
+        "repo_name": repo_name,
+        "upstream": upstream,
+        "pr_number": data.get("number") or pr_number,
+        "pr_url": data.get("url") or publish.get("pr_url"),
+        "title": data.get("title"),
+        "state": data.get("state"),
+        "fetched_at": now(),
+        "comments_count": len(data.get("comments") or []),
+        "reviews_count": len(data.get("reviews") or []),
+        "changes_requested": changes_requested,
+        "items": items,
+    }
+    out_path = workspace / f"{repo_name}-pr-feedback.json"
+    write_json(out_path, feedback)
+    logger.info(
+        f"PR feedback: {feedback['comments_count']} comment(s), {feedback['reviews_count']} review(s), "
+        f"changes_requested={changes_requested}"
+    )
+    logger.info(f"Feedback saved to: {relpath(out_path)}")
+    return 0, feedback
+
+
 def publish(
     repo_name: str,
     approved: bool = False,
@@ -149,6 +253,7 @@ def publish(
     labels: list[str] | None = None,
     reviewers: list[str] | None = None,
     auto_rebase: bool = False,
+    update_existing: bool = True,
     workspace=None,
     logger: Logger | None = None,
 ) -> tuple[int, dict]:
@@ -401,17 +506,43 @@ def publish(
         )
     logger.info(f"pushed {branch} to {fork_full}")
 
-    # --- Create PR (or reuse an existing open one) -------------------------
+    # --- Create PR (or update an existing open one) ------------------------
     pr_url = None
     pr_number = None
+    updated_existing = False
     if open_pr:
         pr_url = open_pr.get("url")
         pr_number = open_pr.get("number")
         logger.info(f"open PR already exists: {pr_url}")
-        if draft_pr or merged_labels or merged_reviewers:
+        if update_existing and pr_number is not None:
+            body_path.parent.mkdir(parents=True, exist_ok=True)
+            body_path.write_text(body, encoding="utf-8", newline="\n")
+            edit_cmd = [
+                "gh",
+                "pr",
+                "edit",
+                str(pr_number),
+                "--repo",
+                upstream,
+                "--title",
+                title,
+                "--body-file",
+                str(body_path),
+            ]
+            for label in merged_labels:
+                edit_cmd += ["--add-label", label]
+            for reviewer in merged_reviewers:
+                edit_cmd += ["--add-reviewer", reviewer]
+            code, out, err = _run(edit_cmd, cwd=repo_dir, timeout=180)
+            if code != 0:
+                raise PublisherError(
+                    f"failed to update existing PR {pr_url}: {err.strip() or out.strip()}"
+                )
+            updated_existing = True
+            logger.info("updated existing PR body/title/metadata")
+        else:
             logger.info(
-                "Draft/label/reviewer options apply only when creating a new PR; "
-                "leaving the existing PR unchanged"
+                "updated_existing disabled; leaving the existing PR body and metadata unchanged"
             )
     else:
         body_path.parent.mkdir(parents=True, exist_ok=True)
@@ -460,6 +591,7 @@ def publish(
         "labels": merged_labels,
         "reviewers": merged_reviewers,
         "rebased": rebased,
+        "updated_existing": updated_existing,
         "force_with_lease": True,
         "human_approved": True,
         "published_at": now(),
@@ -483,6 +615,25 @@ def publish(
         memory.sync_target(repo_name, workspace=workspace, logger=logger)
     except Exception as exc:  # noqa: BLE001
         logger.warn(f"memory sync failed: {exc}")
+
+    try:
+        report_module.write_target_report(repo_name, workspace=workspace, logger=logger)
+        report_module.write_dashboard(workspace=workspace, logger=logger)
+    except Exception as exc:  # noqa: BLE001
+        logger.warn(f"HTML report generation failed: {exc}")
+    try:
+        notifications = notify.send_notifications(
+            repo_name,
+            "published",
+            workspace=workspace,
+            logger=logger,
+            extra={"pr_url": pr_url},
+        )
+        if notifications:
+            report["notifications"] = notifications
+            write_json(publish_path, report)
+    except Exception as exc:  # noqa: BLE001
+        logger.warn(f"notification failed: {exc}")
 
     logger.info(f"DONE: {pr_url}")
     return 0, report

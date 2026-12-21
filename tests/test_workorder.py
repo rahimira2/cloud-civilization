@@ -145,6 +145,12 @@ def test_load_work_order_missing_and_invalid(tmp_path):
     assert load_work_order(valid)["repo_name"] == "demo"
 
 
+def test_load_work_order_accepts_utf8_bom(tmp_path):
+    bom = tmp_path / "bom.json"
+    bom.write_bytes(json.dumps(valid_order()).encode("utf-8-sig"))
+    assert load_work_order(bom)["repo_name"] == "demo"
+
+
 def test_sandbox_and_pr_metadata_validation():
     valid = valid_order(
         sandbox=True,

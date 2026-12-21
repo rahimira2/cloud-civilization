@@ -6,18 +6,27 @@ import json
 import re
 from pathlib import Path
 
+from . import memory
 from .common import (
     CivilizationError,
     Logger,
     hooks_disabled_args,
     now,
+    read_json,
     relpath,
     resolve_base_branch,
     resolve_workspace,
     run_command,
     write_json,
 )
-from .sandbox import sanitize_env, validate_commands
+from .sandbox import (
+    DEFAULT_CONTAINER_IMAGE,
+    resolve_container_engine,
+    run_container_command,
+    sanitize_env,
+    validate_commands,
+)
+from .workorder import safe_target
 
 SECRET_PATTERNS = [
     ("critical", "private key material", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")),
@@ -58,6 +67,7 @@ SENSITIVE_FILE_PATTERNS = [
 ]
 
 TEST_FILE_RE = re.compile(r"(?:^|/)(?:tests?|spec|__tests__)/|[._-](?:test|spec)\.[A-Za-z0-9]+$")
+MAX_FULL_SCAN_BYTES = 512 * 1024
 
 
 class ReviewerError(CivilizationError):
@@ -131,6 +141,9 @@ def review(
     timeout: int = 600,
     sandbox: bool = False,
     allowed_commands: list[str] | None = None,
+    container_sandbox: bool = False,
+    container_image: str | None = None,
+    container_engine: str | None = None,
     workspace=None,
     logger: Logger | None = None,
 ) -> tuple[int, dict]:
@@ -145,6 +158,11 @@ def review(
     branch = branch_result["stdout"].strip()
     if branch_result["exit_code"] != 0:
         raise ReviewerError(f"could not read current branch: {branch_result['stderr'].strip()}")
+
+    resolved_engine = None
+    if container_sandbox:
+        resolved_engine = resolve_container_engine(container_engine)
+    image = (container_image or DEFAULT_CONTAINER_IMAGE).strip()
 
     resolved_base = resolve_base_branch(repo_dir, base)
     base_ref = git(repo_dir, "rev-parse", "--verify", resolved_base)
@@ -169,8 +187,13 @@ def review(
 
     added_lines = parse_added_lines(diff_text)
     findings = []
+    seen_findings: set[tuple] = set()
 
     def add_finding(severity, category, file, line, message):
+        key = (severity, category, file, line, message)
+        if key in seen_findings:
+            return
+        seen_findings.add(key)
         findings.append(
             {
                 "severity": severity,
@@ -181,14 +204,7 @@ def review(
             }
         )
 
-    # 1) Sensitive files
-    for path in added_files:
-        for severity, label, pattern in SENSITIVE_FILE_PATTERNS:
-            if pattern.search(path):
-                add_finding(severity, "security", path, None, f"Sensitive file added: {label}")
-
-    # 2) Content scan on added lines
-    for file, lineno, text in added_lines:
+    def scan_line(file, lineno, text):
         for severity, label, pattern in SECRET_PATTERNS:
             if pattern.search(text):
                 add_finding(severity, "security", file, lineno, f"Possible secret detected: {label}")
@@ -199,6 +215,42 @@ def review(
             for severity, label, pattern in HYGIENE_PATTERNS:
                 if pattern.search(text):
                     add_finding(severity, "hygiene", file, lineno, f"{label}: {text.strip()[:120]}")
+
+    # 1) Sensitive files
+    for path in added_files:
+        for severity, label, pattern in SENSITIVE_FILE_PATTERNS:
+            if pattern.search(path):
+                add_finding(severity, "security", path, None, f"Sensitive file added: {label}")
+
+    # 2) Content scan on added lines
+    for file, lineno, text in added_lines:
+        scan_line(file, lineno, text)
+
+    # 2b) Full-content scan on every existing changed file (catches patterns outside diff hunks)
+    full_scan_files: list[str] = []
+    scanned_paths: set[str] = set()
+    for _, path in changed_files:
+        if path in scanned_paths:
+            continue
+        scanned_paths.add(path)
+        try:
+            target = safe_target(repo_dir, path)
+        except ValueError:
+            continue
+        if not target.is_file():
+            continue
+        try:
+            raw = target.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in raw[:8192]:
+            continue
+        if len(raw) > MAX_FULL_SCAN_BYTES:
+            raw = raw[:MAX_FULL_SCAN_BYTES]
+        full_scan_files.append(path)
+        content = raw.decode("utf-8", errors="replace")
+        for lineno, line in enumerate(content.splitlines(), 1):
+            scan_line(path, lineno, line)
 
     # 3) Scope checks
     total_added = len(added_lines)
@@ -240,14 +292,23 @@ def review(
         if detected:
             commands = [detected]
 
-    if sandbox:
+    if sandbox and not container_sandbox:
         validate_commands(commands, allowed=allowed_commands)
-    sandbox_home = (workspace / ".sandbox" / repo_name) if sandbox else None
+    sandbox_home = (workspace / ".sandbox" / repo_name) if (sandbox or container_sandbox) else None
     command_env = sanitize_env(isolate_home=sandbox_home)
 
     test_results: list[dict] = []
     for command in commands:
-        result = run_command(command, cwd=repo_dir, timeout=timeout, env=command_env)
+        if container_sandbox:
+            result = run_container_command(
+                resolved_engine,
+                image,
+                repo_dir,
+                command,
+                timeout=timeout,
+            )
+        else:
+            result = run_command(command, cwd=repo_dir, timeout=timeout, env=command_env)
         entry = {
             "command": command,
             "ran": True,
@@ -255,6 +316,10 @@ def review(
             "stdout": result["stdout"][-3000:],
             "stderr": result["stderr"][-3000:],
         }
+        if result.get("container"):
+            entry["container"] = result["container"]
+            entry["container_image"] = result.get("container_image")
+            entry["container_network"] = result.get("container_network")
         test_results.append(entry)
         if result["exit_code"] != 0:
             add_finding("high", "correctness", None, None, f"Test suite failed: {command}")
@@ -272,7 +337,40 @@ def review(
     else:
         test_result = {"command": None, "ran": False, "exit_code": None}
 
-    # 7) Verdict
+    # 7) Cross-cutting context: relevant lessons and PR feedback (advisory)
+    feedback_path = workspace / f"{repo_name}-pr-feedback.json"
+    pr_feedback = read_json(feedback_path)
+    if not isinstance(pr_feedback, dict):
+        pr_feedback = None
+
+    changed_languages = []
+    for _, path in changed_files:
+        language = memory.language_from_path(path)
+        if language and language not in changed_languages:
+            changed_languages.append(language)
+    lesson_categories = []
+    finding_categories = {finding["category"] for finding in findings}
+    if "security" in finding_categories:
+        lesson_categories.append("security")
+    if any(finding["message"].startswith("Test suite failed") for finding in findings):
+        lesson_categories.append("tests")
+    if any(finding["category"] == "infrastructure" for finding in findings):
+        lesson_categories.append("ci")
+    lesson_text = " ".join(
+        [subject, *(finding["message"] for finding in findings), *(path for _, path in changed_files)]
+    )
+    try:
+        relevant_lessons = memory.relevant_lessons(
+            repo_name,
+            text=lesson_text,
+            languages=changed_languages,
+            categories=lesson_categories,
+            limit=5,
+        )
+    except Exception:  # noqa: BLE001
+        relevant_lessons = []
+
+    # 8) Verdict
     blocking = [finding for finding in findings if finding["severity"] in ("critical", "high")]
     verdict = "REQUEST_CHANGES" if blocking else "APPROVE"
 
@@ -287,9 +385,15 @@ def review(
         "test_result": test_result,
         "test_results": test_results,
         "sandbox": sandbox,
+        "container_sandbox": bool(container_sandbox),
+        "container_image": image if container_sandbox else None,
+        "container_engine": resolved_engine,
         "env_scrubbed": True,
+        "full_scan_files": full_scan_files,
         "findings": findings,
         "blocking_count": len(blocking),
+        "relevant_lessons": relevant_lessons,
+        "pr_feedback": pr_feedback,
         "verdict": verdict,
     }
 
@@ -305,6 +409,8 @@ def review(
     logger.info(f"Files   : {len(changed_files)} changed, {total_added} lines added")
     logger.info(f"Tests   : {test_result.get('command') or 'not detected'} -> {test_status}")
     logger.info(f"Findings: {len(findings)}")
+    if full_scan_files:
+        logger.info(f"Full-file scan: {len(full_scan_files)} added file(s)")
     for finding in findings:
         loc = f"{finding['file']}:{finding['line']}" if finding.get("file") else "-"
         logger.info(f"  [{finding['severity']}] {finding['category']} @ {loc}: {finding['message']}")

@@ -413,3 +413,264 @@ def test_publish_creates_draft_pr_with_labels_and_reviewers(tmp_path, make_repo,
     assert pipeline["status"] == "published"
     assert (workspace / "target-publish-report.json").exists()
 
+
+def test_fetch_feedback_parses_comments_reviews_and_saves(tmp_path, monkeypatch):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "target-publish-report.json").write_text(
+        json.dumps(
+            {
+                "upstream": "upstream/target",
+                "pr_number": 5,
+                "pr_url": "https://github.com/upstream/target/pull/5",
+            }
+        ),
+        encoding="utf-8",
+    )
+    seen = []
+
+    def fake_run(cmd, cwd=None, timeout=300):
+        seen.append(cmd)
+        if cmd[:3] == ["gh", "pr", "view"]:
+            assert cmd[3] == "5"
+            assert cmd[cmd.index("--repo") + 1] == "upstream/target"
+            return (
+                0,
+                json.dumps(
+                    {
+                        "number": 5,
+                        "url": "https://github.com/upstream/target/pull/5",
+                        "title": "Update greeting",
+                        "state": "OPEN",
+                        "comments": [
+                            {
+                                "author": {"login": "alice"},
+                                "body": "Please add tests",
+                                "createdAt": "2026-01-02T00:00:00Z",
+                                "url": "https://github.com/upstream/target/pull/5#c1",
+                            },
+                            {
+                                "author": None,
+                                "body": "Second comment",
+                                "createdAt": "2026-01-01T00:00:00Z",
+                            },
+                        ],
+                        "reviews": [
+                            {
+                                "author": {"login": "bob"},
+                                "state": "CHANGES_REQUESTED",
+                                "body": "Fix the bug",
+                                "submittedAt": "2026-01-03T00:00:00Z",
+                                "url": "https://github.com/upstream/target/pull/5#r1",
+                            },
+                            {
+                                "author": {"login": "carol"},
+                                "state": "COMMENTED",
+                                "body": "Looks close",
+                                "submittedAt": "2026-01-04T00:00:00Z",
+                            },
+                        ],
+                    }
+                ),
+                "",
+            )
+        return 1, "", f"unexpected: {cmd}"
+
+    monkeypatch.setattr(publisher, "_run", fake_run)
+    code, feedback = publisher.fetch_feedback(
+        "target",
+        workspace=workspace,
+        logger=Logger(prefix="PUBLISHER", stream=io.StringIO()),
+    )
+    assert code == 0
+    assert feedback["upstream"] == "upstream/target"
+    assert feedback["pr_number"] == 5
+    assert feedback["title"] == "Update greeting"
+    assert feedback["state"] == "OPEN"
+    assert feedback["comments_count"] == 2
+    assert feedback["reviews_count"] == 2
+    assert feedback["changes_requested"] is True
+    assert [item["author"] for item in feedback["items"]] == ["unknown", "alice", "bob", "carol"]
+    assert [item["source"] for item in feedback["items"]] == ["comment", "comment", "review", "review"]
+    assert feedback["items"][2]["state"] == "CHANGES_REQUESTED"
+    assert (workspace / "target-pr-feedback.json").exists()
+    saved = json.loads((workspace / "target-pr-feedback.json").read_text(encoding="utf-8"))
+    assert saved["items"] == feedback["items"]
+    assert seen and seen[0][:4] == ["gh", "pr", "view", "5"]
+
+
+def test_fetch_feedback_errors_and_no_changes_requested(tmp_path, monkeypatch):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    with pytest.raises(publisher.PublisherError) as excinfo:
+        publisher.fetch_feedback("target", workspace=workspace)
+    assert "no published PR recorded" in str(excinfo.value)
+
+    monkeypatch.setattr(
+        publisher,
+        "_run",
+        lambda cmd, cwd=None, timeout=300: (
+            0,
+            json.dumps({"number": 2, "comments": [{"author": {"login": "a"}, "body": "nit"}], "reviews": []}),
+            "",
+        ),
+    )
+    code, feedback = publisher.fetch_feedback(
+        "target", upstream="upstream/target", pr_number=2, workspace=workspace
+    )
+    assert code == 0
+    assert feedback["changes_requested"] is False
+    assert feedback["comments_count"] == 1
+    assert feedback["reviews_count"] == 0
+
+    monkeypatch.setattr(publisher, "_run", lambda cmd, cwd=None, timeout=300: (1, "", "not found"))
+    with pytest.raises(publisher.PublisherError) as excinfo:
+        publisher.fetch_feedback("target", upstream="upstream/target", pr_number=2, workspace=workspace)
+    assert "could not read PR #2" in str(excinfo.value)
+
+    monkeypatch.setattr(publisher, "_run", lambda cmd, cwd=None, timeout=300: (0, "{bad json", ""))
+    with pytest.raises(publisher.PublisherError) as excinfo:
+        publisher.fetch_feedback("target", upstream="upstream/target", pr_number=2, workspace=workspace)
+    assert "could not parse" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("update_existing", [True, False])
+def test_publish_updates_or_leaves_existing_open_pr(tmp_path, make_repo, monkeypatch, update_existing):
+    workspace = make_publish_setup(
+        tmp_path,
+        make_repo,
+        monkeypatch,
+        workorder_extra={"pr_draft": True, "pr_labels": ["bug"], "pr_reviewers": ["maintainer"]},
+    )
+    real_run = publisher._run
+    open_pr = {
+        "url": "https://github.com/upstream/target/pull/7",
+        "number": 7,
+        "title": "Existing PR",
+        "state": "OPEN",
+        "mergedAt": None,
+    }
+    commands = []
+
+    def fake_run(cmd, cwd=None, timeout=300):
+        commands.append(cmd)
+        if cmd[:3] == ["gh", "api", "user"]:
+            return 0, "tester\n", ""
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, json.dumps([open_pr]), ""
+        if cmd[:3] == ["gh", "repo", "view"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "nameWithOwner": "tester/target-fork",
+                        "isFork": True,
+                        "parent": {"nameWithOwner": "upstream/target"},
+                    }
+                ),
+                "",
+            )
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            return 0, "edited\n", ""
+        if cmd and cmd[0] == "gh":
+            raise AssertionError(f"unexpected gh command: {cmd}")
+        return real_run(cmd, cwd=cwd, timeout=timeout)
+
+    monkeypatch.setattr(publisher, "_run", fake_run)
+    monkeypatch.setattr(
+        publisher,
+        "wait_for_fork",
+        lambda repo_dir, branch, logger=None: (True, "pushed\n", ""),
+    )
+    try:
+        code, report_data = publisher.publish(
+            "target",
+            approved=True,
+            labels=["needs-review"],
+            reviewers=["second"],
+            update_existing=update_existing,
+            workspace=workspace,
+            logger=Logger(prefix="PUBLISHER", stream=io.StringIO()),
+        )
+    finally:
+        monkeypatch.setattr(publisher, "_run", real_run)
+
+    assert code == 0
+    assert report_data["pr_url"] == open_pr["url"]
+    assert report_data["pr_number"] == 7
+    assert report_data["updated_existing"] is update_existing
+    assert report_data["labels"] == ["bug", "needs-review"]
+    assert report_data["reviewers"] == ["maintainer", "second"]
+    edit_commands = [cmd for cmd in commands if cmd[:3] == ["gh", "pr", "edit"]]
+    if update_existing:
+        assert len(edit_commands) == 1
+        edit = edit_commands[0]
+        assert edit[:4] == ["gh", "pr", "edit", "7"]
+        assert edit[edit.index("--repo") + 1] == "upstream/target"
+        assert edit[edit.index("--title") + 1] == "Update greeting"
+        body_file = edit[edit.index("--body-file") + 1]
+        assert body_file == str(workspace / "target-pr-body.md")
+        assert "## Summary" in (workspace / "target-pr-body.md").read_text(encoding="utf-8")
+        assert [edit[index + 1] for index, value in enumerate(edit) if value == "--add-label"] == [
+            "bug",
+            "needs-review",
+        ]
+        assert [edit[index + 1] for index, value in enumerate(edit) if value == "--add-reviewer"] == [
+            "maintainer",
+            "second",
+        ]
+    else:
+        assert edit_commands == []
+    assert (workspace / "target-report.html").exists()
+    assert (workspace / "dashboard.html").exists()
+    assert (workspace / "target-report.html").read_text(encoding="utf-8").find("updated_existing") == -1
+
+
+def test_publish_sends_publication_notification(tmp_path, make_repo, monkeypatch):
+    workspace = make_publish_setup(tmp_path, make_repo, monkeypatch)
+    real_run = publisher._run
+
+    def fake_run(cmd, cwd=None, timeout=300):
+        if cmd[:3] == ["gh", "api", "user"]:
+            return 0, "tester\n", ""
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, "[]\n", ""
+        if cmd[:3] == ["gh", "repo", "view"]:
+            return 0, json.dumps({"nameWithOwner": "tester/target-fork", "isFork": True, "parent": {"nameWithOwner": "upstream/target"}}), ""
+        if cmd[:3] == ["gh", "pr", "create"]:
+            return 0, "https://github.com/upstream/target/pull/11\n", ""
+        if cmd and cmd[0] == "gh":
+            raise AssertionError(f"unexpected gh command: {cmd}")
+        return real_run(cmd, cwd=cwd, timeout=timeout)
+
+    sent = []
+
+    def fake_notify(repo_name, status_value, workspace=None, logger=None, extra=None):
+        sent.append((repo_name, status_value, extra))
+        return [{"channel": "webhook", "ok": True, "status": 200, "detail": "ok"}]
+
+    monkeypatch.setattr(publisher, "_run", fake_run)
+    monkeypatch.setattr(publisher.notify, "send_notifications", fake_notify)
+    monkeypatch.setattr(
+        publisher,
+        "wait_for_fork",
+        lambda repo_dir, branch, logger=None: (True, "pushed\n", ""),
+    )
+    try:
+        code, report_data = publisher.publish(
+            "target",
+            approved=True,
+            workspace=workspace,
+            logger=Logger(prefix="PUBLISHER", stream=io.StringIO()),
+        )
+    finally:
+        monkeypatch.setattr(publisher, "_run", real_run)
+
+    assert code == 0
+    assert sent == [
+        ("target", "published", {"pr_url": "https://github.com/upstream/target/pull/11"})
+    ]
+    assert report_data["notifications"][0]["channel"] == "webhook"
+    saved = json.loads((workspace / "target-publish-report.json").read_text(encoding="utf-8"))
+    assert saved["notifications"][0]["ok"] is True
+

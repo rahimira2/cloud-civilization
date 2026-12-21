@@ -1,4 +1,5 @@
 {
+  "allow_protected_files": true,
   "repo_name": "laurandarius-Issues-Hunt",
   "target_repo": "https://github.com/laurandarius/Issues-Hunt",
   "fork_name": "Issues-Hunt",

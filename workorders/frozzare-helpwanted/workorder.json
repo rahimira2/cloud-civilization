@@ -1,4 +1,5 @@
 {
+  "allow_protected_files": true,
   "repo_name": "frozzare-helpwanted",
   "target_repo": "https://github.com/frozzare/helpwanted",
   "fork_name": "helpwanted-frozzare",

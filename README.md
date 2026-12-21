@@ -42,8 +42,14 @@ This repository separates deterministic automation from model-driven decisions:
 | **Agent / human work** | Reading a Blueprint and deciding what to repair, writing the Work Order (`files`, `commands`, commit message, PR body), responding to review feedback | OpenCode agents or a human; the resulting Work Order is a JSON file |
 
 The Python package does **not** generate code by itself. It executes and audits a declared
-Work Order. The `workorders/` directory contains the concrete Work Orders from the reference
-repairs below, so every published result is reproducible from the repository.
+Work Order, and `draft` can derive a skeleton plus context pack to speed up authoring. The
+`workorders/` directory contains the concrete Work Orders from the reference repairs below, so
+every published result is reproducible from the repository.
+
+Current release: **v0.4.0** — adds the draft assistant, workspace locks/resume/cleanup, deeper
+review scanning with protected-path and size/binary guards, optional Docker/Podman container
+sandbox, categorised/searchable lessons, PR feedback loop, HTML reports/dashboard, watch mode,
+and optional webhook/Telegram notifications.
 
 ## Results
 
@@ -71,6 +77,8 @@ collective memory ledger (`memory/civilization-memory.json`).
 - [GitHub CLI](https://cli.github.com/) (`gh`), authenticated with `gh auth login`
 - Optional: `graphify` CLI on `PATH` for graph-backed analysis and global graph sync. Without
   it, the Architect still works: it falls back to `git clone` and skips graph extraction.
+- Optional: Docker or Podman for `--container-sandbox`. Without either, container runs fail
+  closed and `doctor` reports a non-fatal warning.
 
 ### Install
 
@@ -101,30 +109,49 @@ python -m civilization scout --query "label:help-wanted" --limit 5
 # 2) Architect: clone, map and analyze one target into a Completion Blueprint
 python -m civilization analyze https://github.com/<owner>/<repo> --name <short-name>
 
-# 3) Write a Work Order (by an agent or a human) at workorders/<short-name>/workorder.json
+# 3) Draft assistant (optional): turn a Blueprint into a Work Order skeleton + context pack
+#    Writes workspace/<short-name>-workorder-draft.json and <short-name>-context-pack.md
+#    (includes relevant lessons and stored PR feedback unless --no-feedback)
+python -m civilization draft <short-name>
+#    Then write a Work Order (by an agent or a human) at workorders/<short-name>/workorder.json
 #    See docs/WORK_ORDER.md for the schema.
 
 # 4) Builder: validate first, then execute on an isolated branch
 #    --sandbox enforces the command allowlist, isolates HOME/TMP, scrubs secrets and disables Git hooks
+#    --container-sandbox runs verification commands in a network-isolated Docker/Podman container
 python -m civilization build workorders/<short-name>/workorder.json --dry-run
 python -m civilization build workorders/<short-name>/workorder.json --sandbox
+python -m civilization build workorders/<short-name>/workorder.json --container-sandbox --container-image python:3.12-slim
 
 # 5) Reviewer: audit the branch against its base and run verification commands
 python -m civilization review <short-name> --base auto --sandbox \
   --test-command "pytest -q" --test-command "ruff check ."
 
 # 6) Orchestrator: analyze -> build -> review, stopping at the human gate
+#    Per-target workspace locks block concurrent runs; --force-unlock breaks a stuck lock
 python -m civilization orchestrate --repo-name <short-name> --base auto --sandbox
+#    Resume an interrupted/failed run from its last good stage (retry is an alias)
+python -m civilization resume <short-name>
+python -m civilization orchestrate --repo-name <short-name> --resume
 
 # 7) Publisher: inspect the plan, then publish after explicit human approval
 python -m civilization publish <short-name> --approved --dry-run
 python -m civilization publish <short-name> --approved
 #    Optional PR metadata and base handling:
 #    --draft --label needs-triage --reviewer <login> --auto-rebase
+#    An existing open PR is updated (title/body/labels/reviewers) unless --no-update-existing
+# 7b) Feedback loop: pull PR comments/reviews into workspace/<short-name>-pr-feedback.json
+python -m civilization feedback <short-name>
+#    Then re-run analyze/draft; feedback makes draft use civilization/followup-* and
+#    feeds the reviewer and draft assistant on the next cycle.
 
-# 8) Status: inspect pipeline, build, review and publish state for all targets
+# 8) Status, reports and housekeeping
 python -m civilization status
 python -m civilization status <short-name> --json
+python -m civilization status --watch --interval 5 --dashboard
+python -m civilization report <short-name>   # <short-name>-report.html + dashboard.html
+python -m civilization cleanup <short-name>  # remove .sandbox/<short-name>, stale locks, *.tmp
+python -m civilization cleanup               # clean everything in the workspace
 
 # 9) Autonomous sweep: scout -> filter -> analyze -> (pipeline if a Work Order exists)
 python -m civilization loop --limit 10 --max-targets 1
@@ -132,13 +159,29 @@ python -m civilization loop --limit 10 --max-targets 1
 # 10) Collective memory
 python -m civilization memory summary
 python -m civilization memory show <short-name>
-python -m civilization memory add-lesson <short-name> "Lesson text"
+python -m civilization memory add-lesson <short-name> "Lesson text" \
+  --category security --language python --tag tokens
+python -m civilization memory search "token" --category security --language python --limit 5
 ```
 
 Every command accepts `--workspace <dir>` (or the `CLOUD_CIVILIZATION_WORKSPACE` environment
 variable), `--json` for machine-readable output, and `--verbose`. Blueprints, clones, patches,
 reports and pipeline state are written under `workspace/`. Collective memory lives under
 `memory/` (override with `CLOUD_CIVILIZATION_MEMORY_DIR`).
+
+### Notifications and container sandbox (optional)
+
+- **Notifications**: when `CLOUD_CIVILIZATION_NOTIFY_WEBHOOK` is set, a JSON POST is sent on every
+  terminal pipeline status and on publication. With `CLOUD_CIVILIZATION_TELEGRAM_BOT_TOKEN` and
+  `CLOUD_CIVILIZATION_TELEGRAM_CHAT_ID` set, a short Telegram message is sent as well. With no
+  variables configured notifications are a no-op; delivery failures are logged, never fatal.
+- **Container sandbox**: `--container-sandbox` (or Work Order `"container_sandbox": true`) runs
+  Builder and Reviewer verification/test commands inside Docker or Podman with `--network=none`,
+  the repo bind-mounted at `/work`, a `tmpfs` `/tmp`, and `HOME`/`TMPDIR` pointing at it. Choose
+  the engine with `--container-engine auto|docker|podman` or
+  `CLOUD_CIVILIZATION_CONTAINER_ENGINE`; the default image is `python:3.12-slim`
+  (`--container-image` / `"container_image"` overrides). The image must already contain the
+  project toolchain, and the repo bind mount stays writable.
 
 Commands that run repository-controlled build/test scripts (`build`, `review`, and
 `orchestrate`) always scrub credential-like variables such as `GITHUB_TOKEN`, `GH_TOKEN`,
@@ -176,13 +219,18 @@ New integrations should prefer `python -m civilization <command>`.
 │   ├── scout.py             # GitHub repository search
 │   ├── architect.py         # clone, graphify extraction, structural scan, blueprint
 │   ├── builder.py           # apply Work Order, verify, rollback, commit, patch
-│   ├── reviewer.py          # diff audit, secret/code heuristics, test runner, verdict
-│   ├── orchestrator.py      # analyze -> build -> review -> human gate
-│   ├── publisher.py         # gated fork/push/PR creation with duplicate checks
+│   ├── reviewer.py          # full-file + diff audit, test runner, verdict, PR feedback, lessons
+│   ├── orchestrator.py      # analyze -> build -> review -> human gate, resume, locks
+│   ├── publisher.py         # gated fork/push/PR creation, existing-PR update, PR feedback
+│   ├── lock.py              # per-target workspace locks (pid/token, stale detection)
+│   ├── cleanup.py           # workspace housekeeping (.sandbox, stale locks, *.tmp)
+│   ├── drafter.py           # Work Order draft skeleton + context pack from a blueprint
+│   ├── report.py            # static escaped HTML target reports + workspace dashboard
+│   ├── notify.py            # optional webhook / Telegram notifications
 │   ├── loop.py              # one Scout -> Architect sweep
-│   ├── memory.py            # collective memory ledger + graph sync
+│   ├── memory.py            # collective memory ledger, lesson categories/search, graph sync
 │   ├── doctor.py            # local toolchain/auth/workspace diagnostics
-│   └── status.py            # workspace-wide pipeline status overview
+│   └── status.py            # workspace-wide status overview, watch mode, dashboard
 ├── agents/                  # Role identities + legacy prototype wrappers
 ├── core/                    # Legacy loop/memory wrappers
 ├── workorders/              # Reproducible Work Orders from the reference repairs
@@ -214,26 +262,38 @@ New integrations should prefer `python -m civilization <command>`.
   during checkout, commit, rebase, or push.
 - **Builder** writes only declared relative paths inside the target clone, runs the declared
   verification commands, rolls back on failure, and commits only after verification passes.
-  It emits a full `git format-patch` file and a build report.
-- **Reviewer** scans added lines for secrets and risky patterns, checks scope/metadata, runs
-  the verification commands (all Work Order commands when invoked through the Orchestrator),
-  and returns `APPROVE` or `REQUEST_CHANGES` (exit code `2`).
-- **Orchestrator** enforces the pipeline state machine and always stops at
+  It refuses protected files (CI workflows, lockfiles, manifests, Dockerfiles) unless the Work
+  Order sets `"allow_protected_files": true`, and rejects binary files and files above
+  `max_file_size_kb` (default 1024). It emits a full `git format-patch` file and a build report.
+- **Reviewer** scans the full contents of every changed file (not just diff hunks) for secrets
+  and risky patterns, checks scope/metadata, runs the verification commands (all Work Order
+  commands when invoked through the Orchestrator), records relevant lessons and any stored PR
+  feedback, and returns `APPROVE` or `REQUEST_CHANGES` (exit code `2`).
+- **Orchestrator** enforces the pipeline state machine, holds a per-target lock
+  (`workspace/.locks/<name>.lock`) so concurrent runs cannot collide, supports `resume`/`retry`
+  from the last good stage, writes HTML reports and the dashboard, and always stops at
   `awaiting_human_approval`; it never pushes or opens Pull Requests.
 - **Publisher** refuses to run without `--approved`, requires pipeline status
   `awaiting_human_approval`, a clean `APPROVE` review with zero blocking findings, a clean
   working tree, and the expected branch. Before pushing it checks existing PRs for the same
-  head branch: an open PR is reused, while merged or closed PRs cause a refusal to avoid
-  duplicates. It uses `--force-with-lease`, verifies the base has not advanced (or rebases with
+  head branch: an open PR is reused and updated (title/body/labels/reviewers) unless
+  `--no-update-existing`, while merged or closed PRs cause a refusal to avoid duplicates. It
+  uses `--force-with-lease`, verifies the base has not advanced (or rebases with
   `--auto-rebase`), verifies an existing repository is actually a fork of the target upstream,
-  pushes the branch to the `fork` remote (never `origin`), and opens a Pull Request with
-  optional `--draft`, `--label`, and `--reviewer` metadata.
+  pushes the branch to the `fork` remote (never `origin`), opens a Pull Request with optional
+  `--draft`, `--label`, and `--reviewer` metadata, writes an HTML report, and sends
+  notifications when configured.
 - **Work Order validation** rejects absolute paths, `..` traversal, duplicate/conflicting
-  paths, invalid branch names, missing template sources, malformed commands, and invalid
-  sandbox/PR metadata before any repository mutation.
+  paths, invalid branch names, missing template sources, binary/oversized contents, protected
+  files without permission, malformed commands, and invalid sandbox/container/PR metadata
+  before any repository mutation.
+- **Collective memory** classifies lessons by category, infers languages from text and paths,
+  supports keyword/category/language/repo search, and injects the highest-scoring relevant
+  lessons into blueprints, review reports, drafts and context packs.
 - **Doctor** checks the local runtime, `git`, `gh`, GitHub authentication, optional `graphify`,
-  workspace writability, collective memory, and Work Order validity. **Status** summarizes
-  pipeline/build/review/PR state and the next action per target.
+  optional Docker/Podman, workspace writability, collective memory, and Work Order validity.
+  **Status** summarizes pipeline/build/review/PR state and the next action per target, with
+  optional `--watch` refresh and HTML `--dashboard`.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full state machine and artifact
 reference, and [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md) for the Work Order contract.
@@ -244,16 +304,25 @@ reference, and [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md) for the Work Order con
   proof of correctness or security; human review of the PR remains essential.
 - **Sandbox mode is defense-in-depth, not a container or virtual machine.** Commands still run
   as the current OS user, network access is not blocked, and a buggy or malicious build script
-  can still modify files the current user can access. Use a dedicated low-privilege OS account,
-  container, or VM for adversarial repositories.
+  can still modify files the current user can access. Use `--container-sandbox` for a
+  network-isolated container, or a dedicated low-privilege OS account/VM for adversarial
+  repositories.
+- **Container sandbox is still not a VM.** It runs with `--network=none` and an isolated
+  `HOME`/`/tmp`, but the repository directory is bind-mounted read-write at `/work` so build
+  outputs and commits can be written; the image must already include the project toolchain,
+  `--user` is only applied on POSIX hosts, and all commands share the same container network
+  namespace.
 - The Architect's structural scan is heuristic (regex-based TODO/stub/empty-body detection).
   Graph-based signals are used when `graphify` is available.
 - The deterministic package does not author repairs. An agent or human must produce the Work
   Order; the quality of the repair depends on that Work Order.
 - Test command auto-detection in the Reviewer is best-effort. Pass `--test-command` explicitly
   (the Orchestrator forwards every Work Order command) for reliable verification.
-- The pipeline is single-target and single-branch, with no locking for concurrent runs on the
-  same workspace. Workspace artifacts and clones are local and git-ignored.
+- The pipeline is single-target and single-branch. Per-target locks prevent concurrent runs
+  on the same target, but distinct targets share one workspace and the global memory ledger.
+  Workspace artifacts and clones are local and git-ignored.
+- Container sandbox tests run only if Docker or Podman is installed; when neither is present
+  `doctor` warns and container runs fail closed.
 - `memory/` in this repository is a snapshot from the reference deployment; it is not a hosted
   service or shared database. Use `CLOUD_CIVILIZATION_MEMORY_DIR` to point at a separate ledger.
 - `--auto-rebase` updates the branch after the review report was produced; re-running the

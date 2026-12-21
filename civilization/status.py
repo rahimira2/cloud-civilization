@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from . import memory
 from .common import (
     CivilizationError,
@@ -26,17 +28,20 @@ def _next_action(status: str | None, pr_url: str | None, repo_name: str) -> str:
     if status == "published":
         return f"published PR: {pr_url}" if pr_url else "published"
     if status == "changes_requested":
-        return "update the Work Order and re-run orchestrate"
+        return f"update the Work Order and re-run orchestrate, or run: civilization resume {repo_name}"
     if status == "build_failed":
-        return "inspect the build report, fix the Work Order, and re-run orchestrate"
+        return (
+            "inspect the build report, fix the Work Order, and re-run orchestrate "
+            f"or run: civilization resume {repo_name}"
+        )
     if status == "review_failed":
-        return "inspect the review error and re-run orchestrate"
+        return f"inspect the review error and run: civilization resume {repo_name}"
     if status == "awaiting_builder_work_order":
         return f"write workorders/{repo_name}/workorder.json and re-run orchestrate"
     if status == "analyze_failed":
-        return "check the repository URL and re-run analyze or orchestrate"
+        return f"check the repository URL and run: civilization resume {repo_name}"
     if status == "running":
-        return "pipeline is running or was interrupted; re-run orchestrate"
+        return f"pipeline is running or was interrupted; run: civilization resume {repo_name}"
     if status == "analyzed":
         return "write a Work Order and run orchestrate"
     if status == "discovered":
@@ -125,6 +130,7 @@ def run_status(
     memory_dir=None,
     repo_name: str | None = None,
     logger: Logger | None = None,
+    dashboard: bool = False,
 ) -> tuple[int, dict]:
     """Collect status and print a human-readable table; return (exit_code, report)."""
     logger = logger or Logger(prefix="STATUS")
@@ -134,6 +140,11 @@ def run_status(
     logger.info(f"Targets  : {report['count']}")
     if not report["targets"]:
         logger.info("No targets found in the workspace or memory.")
+        if dashboard:
+            from . import report as report_module
+
+            path = report_module.write_dashboard(workspace=workspace, memory_dir=memory_dir, logger=logger)
+            report["dashboard"] = relpath(path)
         return 0, report
 
     name_width = max(len("NAME"), *(len(target["name"]) for target in report["targets"]))
@@ -150,4 +161,42 @@ def run_status(
     for target in report["targets"]:
         if target["next_action"] != "-":
             logger.info(f"  {target['name']}: {target['next_action']}")
+    if dashboard:
+        from . import report as report_module
+
+        path = report_module.write_dashboard(workspace=workspace, memory_dir=memory_dir, logger=logger)
+        report["dashboard"] = relpath(path)
     return 0, report
+
+
+def run_watch(
+    workspace=None,
+    memory_dir=None,
+    repo_name: str | None = None,
+    interval: float = 5,
+    iterations: int = 0,
+    logger: Logger | None = None,
+    dashboard: bool = False,
+    sleep=None,
+) -> tuple[int, dict]:
+    """Refresh the status table (and optional dashboard) until interrupted or *iterations*."""
+    logger = logger or Logger(prefix="STATUS")
+    sleep = sleep or time.sleep
+    last_report: dict = {"workspace": "", "count": 0, "targets": []}
+    count = 0
+    try:
+        while iterations <= 0 or count < iterations:
+            _, last_report = run_status(
+                workspace=workspace,
+                memory_dir=memory_dir,
+                repo_name=repo_name,
+                logger=logger,
+                dashboard=dashboard,
+            )
+            count += 1
+            if iterations > 0 and count >= iterations:
+                break
+            sleep(max(0.0, float(interval)))
+    except KeyboardInterrupt:
+        logger.info("Status watch stopped.")
+    return 0, last_report
