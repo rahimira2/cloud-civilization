@@ -20,7 +20,19 @@ _ARTIFACT_SUFFIXES = (
     ("review", "-review-report.json"),
     ("pipeline", "-pipeline.json"),
     ("publish", "-publish-report.json"),
+    ("pqc_scan", "-pqc-report.json"),
+    ("pqc_plan", "-pqc-plan.json"),
 )
+
+
+def _pqc_next_action(pqc_risk, pqc_findings, pqc_plan: dict) -> str:
+    if not pqc_risk:
+        return "-"
+    if pqc_plan.get("migrations"):
+        return "review the PQC migration plan and run: civilization pqc draft <path>"
+    if pqc_findings:
+        return "run: civilization pqc plan <path>"
+    return "-"
 
 
 def _next_action(status: str | None, pr_url: str | None, repo_name: str) -> str:
@@ -84,7 +96,12 @@ def collect_status(workspace=None, memory_dir=None, repo_name: str | None = None
         review = loaded["review"] if isinstance(loaded["review"], dict) else {}
         pipeline = loaded["pipeline"] if isinstance(loaded["pipeline"], dict) else {}
         publish = loaded["publish"] if isinstance(loaded["publish"], dict) else {}
+        pqc_scan = loaded["pqc_scan"] if isinstance(loaded["pqc_scan"], dict) else {}
+        pqc_plan = loaded["pqc_plan"] if isinstance(loaded["pqc_plan"], dict) else {}
         memory_entry = data.get("targets", {}).get(name, {}) or {}
+        pqc_risk = pqc_scan.get("quantum_risk") or pqc_plan.get("quantum_risk")
+        pqc_findings = pqc_scan.get("finding_count")
+        pqc_schemes = pqc_scan.get("schemes_detected") or pqc_plan.get("schemes_detected") or []
 
         status = pipeline.get("status")
         if not status:
@@ -115,6 +132,10 @@ def collect_status(workspace=None, memory_dir=None, repo_name: str | None = None
                 or pipeline.get("started_at")
                 or memory_entry.get("last_run"),
                 "next_action": _next_action(status, pr_url, name),
+                "pqc_risk": pqc_risk,
+                "pqc_findings": pqc_findings,
+                "pqc_schemes": pqc_schemes,
+                "pqc_next_action": _pqc_next_action(pqc_risk, pqc_findings, pqc_plan),
                 "artifacts": artifacts,
             }
         )
@@ -153,18 +174,22 @@ def run_status(
 
     name_width = max(len("NAME"), *(len(target["name"]) for target in report["targets"]))
     status_width = max(len("STATUS"), *(len(str(target["status"] or "-")) for target in report["targets"]))
+    pqc_width = max(len("PQC"), *(len(str(target.get("pqc_risk") or "-")) for target in report["targets"]))
     logger.info(
-        f"{'NAME':<{name_width}}  {'STATUS':<{status_width}}  BASE  BUILD  REVIEW  PR"
+        f"{'NAME':<{name_width}}  {'STATUS':<{status_width}}  {'PQC':<{pqc_width}}  BASE  BUILD  REVIEW  PR"
     )
     for target in report["targets"]:
         logger.info(
             f"{target['name']:<{name_width}}  {str(target['status'] or '-'):<{status_width}}  "
+            f"{str(target.get('pqc_risk') or '-'):<{pqc_width}}  "
             f"{target.get('base') or '-'}  {target.get('build_status') or '-'}  "
             f"{target.get('review_verdict') or '-'}  {target.get('pr_url') or '-'}"
         )
     for target in report["targets"]:
         if target["next_action"] != "-":
             logger.info(f"  {target['name']}: {target['next_action']}")
+        if target.get("pqc_next_action") and target["pqc_next_action"] != "-":
+            logger.info(f"  {target['name']} [PQC]: {target['pqc_next_action']}")
     if dashboard:
         from . import report as report_module
 

@@ -33,7 +33,13 @@ def _feedback_items(feedback) -> list[dict]:
     return items if isinstance(items, list) else []
 
 
-def render_context_pack(repo_name: str, blueprint: dict, lessons: list[dict], feedback: dict | None) -> str:
+def render_context_pack(
+    repo_name: str,
+    blueprint: dict,
+    lessons: list[dict],
+    feedback: dict | None,
+    pqc: dict | None = None,
+) -> str:
     """Render a human-readable Markdown context pack for Work Order authors."""
     gaps = blueprint.get("identified_gaps") or []
     steps = blueprint.get("proposed_steps") or []
@@ -94,6 +100,27 @@ def render_context_pack(repo_name: str, blueprint: dict, lessons: list[dict], fe
             lines.append(f"- {author}{state} ({item.get('source', 'comment')}): {item.get('body', '')}")
     else:
         lines.append("- No stored PR feedback.")
+    if pqc:
+        scan = pqc.get("scan") if isinstance(pqc.get("scan"), dict) else {}
+        plan = pqc.get("plan") if isinstance(pqc.get("plan"), dict) else {}
+        risk = scan.get("quantum_risk") or plan.get("quantum_risk") or "unknown"
+        schemes = scan.get("schemes_detected") or plan.get("schemes_detected") or []
+        lines += [
+            "",
+            "## Post-quantum cryptography",
+            "",
+            f"- Quantum risk: {risk}",
+            f"- Findings: {scan.get('finding_count', 0)}",
+            f"- Detected schemes: {', '.join(str(s) for s in schemes) if schemes else 'none'}",
+        ]
+        migrations = plan.get("migrations") or []
+        if migrations:
+            lines.append("- Migration candidates:")
+            for migration in migrations:
+                lines.append(
+                    f"  - [{migration.get('priority', '?')}] {migration.get('scheme', '?')} -> "
+                    f"{migration.get('replacement', '?')} ({migration.get('finding_count', 0)} hit(s))"
+                )
     lines += [
         "",
         "## Next steps for the Work Order author",
@@ -130,19 +157,37 @@ def create_draft(
         if isinstance(candidate, dict):
             feedback = candidate
 
+    pqc_scan = read_json(workspace / f"{repo_name}-pqc-report.json")
+    pqc_plan = read_json(workspace / f"{repo_name}-pqc-plan.json")
+    pqc_context = None
+    if isinstance(pqc_scan, dict) or isinstance(pqc_plan, dict):
+        pqc_context = {
+            "scan": pqc_scan if isinstance(pqc_scan, dict) else {},
+            "plan": pqc_plan if isinstance(pqc_plan, dict) else {},
+        }
+
     blueprint_lessons = blueprint.get("relevant_lessons")
     lessons = blueprint_lessons if isinstance(blueprint_lessons, list) else []
     if not lessons:
-        context = " ".join(
-            [
-                str(blueprint.get("analysis_summary", "")),
-                *(gap.get("description", "") for gap in blueprint.get("identified_gaps") or []),
-                *(blueprint.get("proposed_steps") or []),
-            ]
-        )
+        context_parts = [
+            str(blueprint.get("analysis_summary", "")),
+            *(gap.get("description", "") for gap in blueprint.get("identified_gaps") or []),
+            *(blueprint.get("proposed_steps") or []),
+        ]
+        if pqc_context:
+            pqc_scan_data = pqc_context["scan"]
+            context_parts.extend(
+                [
+                    "post-quantum cryptography pqc",
+                    " ".join(str(s) for s in pqc_scan_data.get("schemes_detected", [])),
+                ]
+            )
+        context = " ".join(context_parts)
         categories = []
         if feedback and feedback.get("changes_requested"):
             categories.append("review")
+        if pqc_context:
+            categories.append("security")
         lessons = memory.relevant_lessons(repo_name, text=context, categories=categories, limit=5)
 
     steps = blueprint.get("proposed_steps") or []
@@ -166,6 +211,7 @@ def create_draft(
             "proposed_steps": steps,
             "lessons": lessons,
             "pr_feedback": feedback,
+            **({"pqc": pqc_context} if pqc_context else {}),
         },
     }
 
@@ -179,7 +225,7 @@ def create_draft(
     context_path = workspace / f"{repo_name}-context-pack.md"
     context_path.parent.mkdir(parents=True, exist_ok=True)
     context_path.write_text(
-        render_context_pack(repo_name, blueprint, lessons, feedback),
+        render_context_pack(repo_name, blueprint, lessons, feedback, pqc=pqc_context),
         encoding="utf-8",
         newline="\n",
     )

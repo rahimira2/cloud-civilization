@@ -14,6 +14,8 @@ from . import (
     loop,
     memory,
     orchestrator,
+    pqc,
+    pqcrypto,
     publisher,
     report,
     reviewer,
@@ -21,7 +23,7 @@ from . import (
     status,
 )
 from . import focus as focus_module
-from .common import CivilizationError, Logger, emit_json
+from .common import CivilizationError, Logger, emit_json, write_json
 
 
 def _add_common_flags(parser: argparse.ArgumentParser, suppress: bool = False) -> None:
@@ -303,6 +305,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--name", help="Workspace target directory name (default: owner-repo)")
     p.add_argument("--clear", action="store_true", help="Clear the focused project")
+
+    p = sub.add_parser("pqc", help="Post-quantum cryptography scan, plan, and migration scaffold")
+    _add_common_flags(p, suppress=True)
+    pqc_sub = p.add_subparsers(dest="pqc_command", required=True)
+
+    pqc_scan = pqc_sub.add_parser("scan", help="Scan a path for quantum-vulnerable cryptography")
+    _add_common_flags(pqc_scan, suppress=True)
+    pqc_scan.add_argument("path", help="Directory or file to scan")
+    pqc_scan.add_argument("--output", help="Write the scan report JSON to this path")
+
+    pqc_plan = pqc_sub.add_parser("plan", help="Scan a path and emit a post-quantum migration plan")
+    _add_common_flags(pqc_plan, suppress=True)
+    pqc_plan.add_argument("path", help="Directory or file to scan")
+    pqc_plan.add_argument("--output", help="Write the migration plan JSON to this path")
+
+    pqc_draft = pqc_sub.add_parser("draft", help="Scan + plan and generate a buildable Work Order + context pack")
+    _add_common_flags(pqc_draft, suppress=True)
+    pqc_draft.add_argument("path", help="Directory to scan and scaffold")
+    pqc_draft.add_argument("--output", help="Where to write the draft Work Order JSON")
+
+    pqc_fix = pqc_sub.add_parser("fix", help="Alias for pqc draft (generates migration Work Order)")
+    _add_common_flags(pqc_fix, suppress=True)
+    pqc_fix.add_argument("path", help="Directory to scan and scaffold")
+    pqc_fix.add_argument("--output", help="Where to write the draft Work Order JSON")
+
+    pqc_selftest = pqc_sub.add_parser("selftest", help="Run the PQC reference toolkit self-test")
+    _add_common_flags(pqc_selftest, suppress=True)
+    pqc_selftest.add_argument(
+        "--quick",
+        action="store_true",
+        help="Run only the fast hash/X25519/address/DEM checks",
+    )
 
     p = sub.add_parser("memory", help="Inspect or update the collective memory")
     _add_common_flags(p, suppress=True)
@@ -610,6 +644,51 @@ def _cmd_focus(args, logger: Logger) -> int:
     return 0
 
 
+def _cmd_pqc(args, logger: Logger) -> int:
+    from pathlib import Path
+
+    if args.pqc_command == "scan":
+        report = pqc.scan_path(args.path, logger=logger)
+        if getattr(args, "output", None):
+            out_path = Path(args.output).expanduser().resolve()
+            write_json(out_path, report)
+            report["output"] = _display_path(out_path)
+    elif args.pqc_command == "plan":
+        combined = pqc.scan_and_plan(args.path, logger=logger)
+        plan = combined["plan"]
+        logger.info(
+            f"PQC plan: {len(plan['migrations'])} migration(s), quantum risk={plan['quantum_risk']}"
+        )
+        for migration in plan["migrations"]:
+            logger.info(
+                f"  [{migration['priority']}] {migration['scheme']} -> "
+                f"{migration['replacement']} ({migration['finding_count']} hit(s))"
+            )
+        report = {"status": "ok", "scan": combined["scan"], "plan": plan}
+        if getattr(args, "output", None):
+            out_path = Path(args.output).expanduser().resolve()
+            write_json(out_path, plan)
+            report["output"] = _display_path(out_path)
+    elif args.pqc_command in ("draft", "fix"):
+        report = pqc.draft_work_order(
+            args.path, output=args.output, workspace=args.workspace, logger=logger
+        )
+    elif args.pqc_command == "selftest":
+        report = pqcrypto.self_test(include_large=not args.quick, quick=args.quick)
+        logger.info(
+            f"PQC self-test: {report['status']} ({len(report['checks'])} check(s))"
+        )
+        for item in report["checks"]:
+            logger.info(f"  [{'ok' if item['ok'] else 'FAIL'}] {item['name']}")
+        if report["status"] != "ok":
+            return 1
+    else:
+        return 1
+    if args.json:
+        emit_json(report)
+    return 0
+
+
 def _cmd_memory(args, logger: Logger) -> int:
     sub = args.memory_command
     if sub == "sync":
@@ -751,6 +830,7 @@ def main(argv: list[str] | None = None) -> int:
         "memory": "MEMORY",
         "doctor": "DOCTOR",
         "status": "STATUS",
+        "pqc": "PQC",
     }.get(args.command, "CIVILIZATION")
     logger = Logger(prefix=prefix, json_mode=args.json, verbose=args.verbose)
 
@@ -772,6 +852,7 @@ def main(argv: list[str] | None = None) -> int:
         "memory": _cmd_memory,
         "doctor": _cmd_doctor,
         "status": _cmd_status,
+        "pqc": _cmd_pqc,
     }
     try:
         return handlers[args.command](args, logger)

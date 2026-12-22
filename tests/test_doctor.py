@@ -33,7 +33,7 @@ def test_doctor_all_ok(tmp_path):
     )
     assert code == 0
     assert report["status"] == "ok"
-    assert report["version"] == "0.5.0"
+    assert report["version"] == "0.6.0"
     checks = {check["name"]: check for check in report["checks"]}
     assert checks["python"]["status"] == "ok"
     assert checks["git"]["status"] == "ok"
@@ -42,6 +42,8 @@ def test_doctor_all_ok(tmp_path):
     assert checks["graphify"]["status"] == "ok"
     assert checks["workspace"]["status"] == "ok"
     assert checks["workorders"]["status"] == "ok"
+    assert checks["pqc"]["status"] == "ok"
+    assert checks["pqc"]["required"] is False
 
 
 def test_doctor_missing_gh_fails(tmp_path):

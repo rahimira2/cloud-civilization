@@ -55,6 +55,8 @@ LESSON_CATEGORY_KEYWORDS = {
     "security": (
         "secret", "token", "password", "credential", "vulnerab", "security", "injection",
         "auth", "permission", "sandbox", "xss", "csrf", "encrypt", "tls", "certificate",
+        "quantum", "post-quantum", "pqc", "ml-kem", "ml-dsa", "kyber", "dilithium",
+        "shor", "secp256k1", "ecdsa", "ed25519", "custodial",
     ),
     "tests": ("test", "pytest", "unittest", "coverage", "assert", "flaky", "fixture"),
     "build": (
@@ -331,6 +333,8 @@ def sync_target(
     review = read_json(workspace / f"{repo_name}-review-report.json")
     pipeline = read_json(workspace / f"{repo_name}-pipeline.json")
     publish = read_json(workspace / f"{repo_name}-publish-report.json")
+    pqc_report = read_json(workspace / f"{repo_name}-pqc-report.json")
+    pqc_plan = read_json(workspace / f"{repo_name}-pqc-plan.json")
 
     existing_entry = repo_name in data["targets"]
     entry = data["targets"].get(
@@ -401,6 +405,20 @@ def sync_target(
             "pr_number": publish.get("pr_number"),
             "published_at": publish.get("published_at"),
         }
+    if isinstance(pqc_report, dict) or isinstance(pqc_plan, dict):
+        scan_data = pqc_report if isinstance(pqc_report, dict) else {}
+        plan_data = pqc_plan if isinstance(pqc_plan, dict) else {}
+        entry["pqc"] = {
+            "quantum_risk": scan_data.get("quantum_risk") or plan_data.get("quantum_risk"),
+            "findings": scan_data.get("finding_count", 0),
+            "quantum_broken_count": scan_data.get(
+                "quantum_broken_count", plan_data.get("quantum_broken_count", 0)
+            ),
+            "schemes": scan_data.get("schemes_detected")
+            or plan_data.get("schemes_detected")
+            or [],
+            "migrations": len(plan_data.get("migrations", [])),
+        }
 
     if isinstance(pipeline, dict) and pipeline.get("status"):
         entry["status"] = pipeline["status"]
@@ -442,10 +460,19 @@ def sync_all(workspace=None, memory_dir=None, logger=None) -> list[str]:
         names.add(path.name[: -len("-pipeline.json")])
     for path in workspace.glob("*-blueprint.json"):
         names.add(path.name[: -len("-blueprint.json")])
+    for path in workspace.glob("*-pqc-report.json"):
+        names.add(path.name[: -len("-pqc-report.json")])
+    for path in workspace.glob("*-pqc-plan.json"):
+        names.add(path.name[: -len("-pqc-plan.json")])
 
     synced: list[str] = []
     for name in sorted(names):
-        if (workspace / f"{name}-blueprint.json").exists() or (workspace / name).exists():
+        if (
+            (workspace / f"{name}-blueprint.json").exists()
+            or (workspace / f"{name}-pqc-report.json").exists()
+            or (workspace / f"{name}-pqc-plan.json").exists()
+            or (workspace / name).exists()
+        ):
             sync_target(name, data, workspace=workspace, memory_dir=memory_dir, logger=logger)
             synced.append(name)
     save(data, memory_dir)
@@ -537,6 +564,7 @@ def summary(memory_dir=None) -> dict:
                 "review": review.get("verdict"),
                 "pipeline_runs": entry.get("pipeline_runs", 0),
                 "pr_url": publish.get("pr_url"),
+                "pqc_risk": (entry.get("pqc") or {}).get("quantum_risk"),
             }
         )
     lessons_all = all_lessons(memory_dir)

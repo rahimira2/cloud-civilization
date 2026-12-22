@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 import sys
 
-from . import __version__, memory
+from . import __version__, memory, pqcrypto
 from .common import (
     ROOT,
     Logger,
@@ -99,6 +99,31 @@ def run_doctor(
                 required=False,
             )
         )
+
+    # Post-quantum cryptography reference toolkit (built in, no external deps)
+    try:
+        pqc_result = pqcrypto.self_test(quick=True)
+        if pqc_result.get("status") == "ok":
+            checks.append(
+                _check(
+                    "pqc",
+                    "ok",
+                    "PQC reference toolkit self-test passed "
+                    f"({len(pqc_result.get('checks', []))} quick checks; reference only, not audited)",
+                    required=False,
+                )
+            )
+        else:
+            checks.append(
+                _check(
+                    "pqc",
+                    "warn",
+                    "PQC self-test failed: " + ", ".join(pqc_result.get("failed", [])),
+                    required=False,
+                )
+            )
+    except Exception as exc:  # pragma: no cover - defensive diagnostics
+        checks.append(_check("pqc", "warn", f"PQC toolkit unavailable: {exc}", required=False))
 
     # Optional container sandbox engine
     engine_path = which("docker") or which("podman")

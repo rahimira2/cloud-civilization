@@ -36,9 +36,12 @@ ul { margin: 6px 0; padding-left: 20px; }
 
 def _badge_class(value: str) -> str:
     lowered = (value or "").lower()
-    if any(word in lowered for word in ("approve", "published", "ok", "pass", "committed", "awaiting_human")):
+    if any(
+        word in lowered
+        for word in ("approve", "published", "ok", "pass", "committed", "awaiting_human", "none")
+    ):
         return "ok"
-    if any(word in lowered for word in ("fail", "failed", "changes", "request", "blocked", "error")):
+    if any(word in lowered for word in ("fail", "failed", "changes", "request", "blocked", "error", "critical")):
         return "bad"
     return "warn"
 
@@ -63,6 +66,8 @@ def _target_artifacts(workspace: Path, repo_name: str) -> dict:
         ("pipeline", "-pipeline.json"),
         ("publish", "-publish-report.json"),
         ("feedback", "-pr-feedback.json"),
+        ("pqc_scan", "-pqc-report.json"),
+        ("pqc_plan", "-pqc-plan.json"),
     )
     loaded = {}
     for key, suffix in names:
@@ -77,6 +82,7 @@ def render_target_report(repo_name: str, workspace=None) -> str:
     data = _target_artifacts(workspace, repo_name)
     blueprint, build, review = data["blueprint"], data["build"], data["review"]
     pipeline, publish, feedback = data["pipeline"], data["publish"], data["feedback"]
+    pqc_scan, pqc_plan = data["pqc_scan"], data["pqc_plan"]
 
     status_value = (
         pipeline.get("status")
@@ -207,6 +213,42 @@ def render_target_report(repo_name: str, workspace=None) -> str:
             )
         )
 
+    if pqc_scan or pqc_plan:
+        risk = pqc_scan.get("quantum_risk") or pqc_plan.get("quantum_risk") or "unknown"
+        finding_count = pqc_scan.get("finding_count", 0)
+        schemes = pqc_scan.get("schemes_detected") or pqc_plan.get("schemes_detected") or []
+        broken_count = pqc_scan.get("quantum_broken_count", 0)
+        parts.append("<h2>Post-quantum cryptography</h2>")
+        parts.append(
+            '<div class="card"><table>'
+            f'<tr><th>Quantum risk</th><td><span class="badge {_badge_class(str(risk))}">'
+            f"{escape(str(risk))}</span></td></tr>"
+            f"<tr><th>Findings</th><td>{escape(str(finding_count))}</td></tr>"
+            f"<tr><th>Quantum-broken findings</th><td>{escape(str(broken_count))}</td></tr>"
+            f"<tr><th>Detected schemes</th><td>{escape(', '.join(str(s) for s in schemes) or 'none')}</td></tr>"
+            "</table></div>"
+        )
+        migrations = pqc_plan.get("migrations") or []
+        if migrations:
+            rows = []
+            for migration in migrations:
+                priority = str(migration.get("priority", ""))
+                rows.append(
+                    "<tr>"
+                    f'<td><span class="badge {_badge_class(priority)}">{escape(priority)}</span></td>'
+                    f"<td>{escape(str(migration.get('scheme', '')))}</td>"
+                    f"<td>{escape(str(migration.get('replacement', '')))}</td>"
+                    f"<td>{escape(str(migration.get('finding_count', 0)))}</td>"
+                    "</tr>"
+                )
+            parts.append(
+                '<div class="card"><table><tr><th>Priority</th><th>Scheme</th>'
+                "<th>Replacement</th><th>Hits</th></tr>" + "".join(rows) + "</table></div>"
+            )
+        steps = pqc_plan.get("steps") or []
+        if steps:
+            parts.append(_list([escape(str(step)) for step in steps]))
+
     if blueprint:
         parts.append("<h2>Blueprint</h2>")
         parts.append(f'<div class="card">{escape(str(blueprint.get("analysis_summary", "")))}</div>')
@@ -251,19 +293,26 @@ def render_dashboard(workspace=None, memory_dir=None) -> str:
         status_value = str(target.get("status") or "-")
         pr_url = _safe_url(target.get("pr_url"))
         pr_cell = f'<a href="{escape(pr_url)}">{escape(pr_url)}</a>' if pr_url else "-"
+        pqc_risk = str(target.get("pqc_risk") or "-")
+        pqc_cell = (
+            f'<span class="badge {_badge_class(pqc_risk)}">{escape(pqc_risk)}</span>'
+            if target.get("pqc_risk")
+            else "-"
+        )
         rows.append(
             "<tr>"
             f'<td><a href="{escape(name)}-report.html">{escape(name)}</a></td>'
             f'<td><span class="badge {_badge_class(status_value)}">{escape(status_value)}</span></td>'
             f"<td>{escape(str(target.get('build_status') or '-'))}</td>"
             f"<td>{escape(str(target.get('review_verdict') or '-'))}</td>"
+            f"<td>{pqc_cell}</td>"
             f"<td>{pr_cell}</td>"
             f"<td>{escape(str(target.get('next_action') or '-'))}</td>"
             "</tr>"
         )
     table = (
         '<div class="card"><table><tr><th>Target</th><th>Status</th><th>Build</th>'
-        "<th>Review</th><th>PR</th><th>Next action</th></tr>"
+        "<th>Review</th><th>PQC</th><th>PR</th><th>Next action</th></tr>"
         + "".join(rows)
         + "</table></div>"
         if rows
