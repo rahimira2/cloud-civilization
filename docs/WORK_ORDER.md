@@ -37,6 +37,7 @@ workorders/<repo_name>/workorder.json
 | `pr_draft` | no | boolean | Create the Pull Request as a draft. Default `false`; `publish --draft` overrides to `true`. |
 | `pr_labels` | no | list | Labels to add when creating a new Pull Request. Each entry must be a non-empty string; merged with `publish --label`. |
 | `pr_reviewers` | no | list | GitHub logins to request review from when creating a new Pull Request. Each entry must be a non-empty string; merged with `publish --reviewer`. |
+| `signature` | no | object | Optional ML-DSA Work Order signature written by `pqc sign-workorder` or `pqc draft --sign-key`. Schema validation allows it; Builder/Publisher verify it fail-closed when a trust anchor (`--workorder-pubkey` or `CLOUD_CIVILIZATION_WORKORDER_PUBKEY`) is configured. |
 
 \* At least one entry in `files` or `delete` is required; an empty Work Order is rejected.
 
@@ -155,13 +156,51 @@ python tools/fix_workorder.py workorders/ddo-fast/workorder.json
 
 It replaces every `"from"` entry with inline `"content"` and fails if a source file is missing.
 
+### Signed Work Orders (post-quantum)
+
+A Work Order may carry an optional ML-DSA signature:
+
+```json
+"signature": {
+  "format": "cloud-civilization/workorder-signature/v1",
+  "scheme": "ml-dsa-65",
+  "backend": "pqcrypto",
+  "context": "cloud-civilization/workorder/v1",
+  "public_key_fingerprint": "sha3-256:...",
+  "value": "<base64>",
+  "signed_at": "..."
+}
+```
+
+Create it with:
+
+```bash
+python -m civilization pqc draft <path> --sign-key keys/signer.secret.json
+python -m civilization pqc sign-workorder workorder.json --key keys/signer.secret.json
+```
+
+The signed payload is `SHA-256` of canonical JSON (sorted keys, compact separators) containing
+`format: "cloud-civilization/workorder-signing/v1"`, the Work Order with `signature` removed,
+and `from_digests` mapping every `from` template path to the SHA-256 of its bytes. Signing binds
+both the Work Order fields and template contents. Only `ml-dsa-44/65/87` keys are accepted;
+`pq-ots` is rejected for Work Orders.
+
+Verify explicitly with `pqc verify-workorder workorder.json --key trusted.public.json`. To
+enforce signatures on execution/publication, pass `--workorder-pubkey <public.json>` to `build`,
+`orchestrate`, `resume`/`retry`, or `publish`, or set
+`CLOUD_CIVILIZATION_WORKORDER_PUBKEY`. When a trust anchor is configured, missing, tampered,
+wrong-key, or wrong-scheme signatures fail closed before any mutation or push. Without a trust
+anchor, signed Work Orders are accepted and recorded as `unverified` in reports; unsigned Work
+Orders behave as before.
+
 ### Builder Execution Semantics
 
 `python -m civilization build <workorder.json>` runs `civilization.builder.build()`:
 
 1. **Load and validate** the Work Order (including checking `from` sources exist, protected
-   paths, size limits, and binary content) and verify that `workspace/<repo_name>` is a git
-   repository.
+   paths, size limits, and binary content), verify that `workspace/<repo_name>` is a git
+   repository, and verify the ML-DSA signature when a trust anchor is configured (failing closed
+   before any mutation).
 2. **Container policy** (if `container_sandbox` or `--container-sandbox` is set): resolve the
    container engine (`--container-engine` / Work Order `container_engine` / env
    `CLOUD_CIVILIZATION_CONTAINER_ENGINE` / auto-detect `docker` then `podman`) before any
@@ -201,9 +240,9 @@ It replaces every `"from"` entry with inline `"content"` and fails if a source f
 
 Build report fields include: `work_order`, `target_repo`, `repo_dir`, `branch`, `started_at`,
 `finished_at`, `status`, `sandbox`, `env_scrubbed`, `container_sandbox`, `container_image`,
-`container_engine`, `steps` (command, exit code, stdout/stderr tails, seconds, timed_out, and
-container metadata when applicable), `files_written`, `files_removed`, `commit`, `patch`, and
-`rolled_back` when applicable.
+`container_engine`, `workorder_signature`, `steps` (command, exit code, stdout/stderr tails,
+seconds, timed_out, and container metadata when applicable), `files_written`, `files_removed`,
+`commit`, `patch`, and `rolled_back` when applicable.
 
 ### Draft assistant
 
@@ -283,6 +322,8 @@ When the Orchestrator runs the Builder and Reviewer for a Work Order, it passes:
   `orchestrate --container-sandbox` was set or the Work Order sets
   `"container_sandbox": true`
 - `--base <resolved base branch>`
+- `--workorder-pubkey <path>` when `orchestrate`/`resume`/`retry` was given `--workorder-pubkey`
+  (the environment variable `CLOUD_CIVILIZATION_WORKORDER_PUBKEY` is inherited automatically)
 - `--test-timeout <command_timeout>`
 - one `--test-command <command>` for every entry in `commands`
 
@@ -335,29 +376,34 @@ and uses:
 Publication is refused unless all gates pass:
 
 1. `--approved` was passed.
-2. Pipeline status is `awaiting_human_approval` (if already `published`, the Publisher returns
+2. If a Work Order trust anchor is configured (`--workorder-pubkey` or
+   `CLOUD_CIVILIZATION_WORKORDER_PUBKEY`), the Work Order has a valid ML-DSA signature from that
+   key over the current Work Order and `from` templates; otherwise publication fails closed
+   before pushing.
+3. Pipeline status is `awaiting_human_approval` (if already `published`, the Publisher returns
    `already_published` with the existing report instead of publishing again).
-3. Review verdict is `APPROVE` with `blocking_count == 0`.
-4. The working tree has no uncommitted tracked changes and is on the Work Order branch.
-5. The branch has commits ahead of the base branch and the base exists.
-6. After `git fetch origin <base>`, the upstream base has not advanced relative to the local
+4. Review verdict is `APPROVE` with `blocking_count == 0`.
+5. The working tree has no uncommitted tracked changes and is on the Work Order branch.
+6. The branch has commits ahead of the base branch and the base exists.
+7. After `git fetch origin <base>`, the upstream base has not advanced relative to the local
    base. If it advanced, publication fails with both SHAs unless `--auto-rebase` is passed, in
    which case the Publisher rebases the branch onto `origin/<base>`, aborts cleanly on conflict,
    and records `"rebased": true`. Because the existing review report predates the rebase,
    re-running the Reviewer before publishing is recommended.
-7. Existing PRs for the same head branch are checked with `gh pr list --state all`: an existing
+8. Existing PRs for the same head branch are checked with `gh pr list --state all`: an existing
    open PR is reused and updated with `gh pr edit <number> --repo <upstream> --title <title>
    --body-file <pr-body.md>` plus `--add-label` / `--add-reviewer` for the Work Order and CLI
    metadata (pass `publish --no-update-existing` to leave its title/body/labels/reviewers
    untouched). A merged PR, or a closed PR with no open PR, causes a refusal to avoid duplicates.
-8. Any existing repository named `<fork_owner>/<fork_name>` is confirmed to be a fork of the
+9. Any existing repository named `<fork_owner>/<fork_name>` is confirmed to be a fork of the
    target upstream before pushing.
 
 The Publisher pushes the branch to the `fork` remote (never to `origin`) with
 `--force-with-lease` and Git hooks disabled, reuses an existing open PR if present, otherwise
 opens a PR with `gh pr create` plus optional `--draft`, `--label`, and `--reviewer`, then writes
 `workspace/<repo_name>-publish-report.json` (including `draft`, `labels`, `reviewers`,
-`updated_existing`, `rebased`, `force_with_lease`, `notifications`), generates the HTML report
+`updated_existing`, `rebased`, `force_with_lease`, `workorder_signature`, `notifications`),
+generates the HTML report
 and dashboard, appends a publish stage to the pipeline state, transitions the pipeline to
 `published`, sends configured notifications, and syncs collective memory.
 

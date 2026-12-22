@@ -46,16 +46,16 @@ Work Order, and `draft` can derive a skeleton plus context pack to speed up auth
 `workorders/` directory contains the concrete Work Orders from the reference repairs below, so
 every published result is reproducible from the repository.
 
-Current release: **v0.6.0** — adds post-quantum cryptography (PQC) support: a dependency-free
-reference toolkit (`ML-KEM-768`, `ML-DSA-44/65/87`, hybrid `X25519 + ML-KEM-768`, Keccak-256
-hash-based one-time signatures, versioned `pqc1...` addresses, and a reference KEM-DEM envelope),
-a quantum-vulnerability scanner and migration planner (`pqc scan|plan`), and a buildable
-migration Work Order generator (`pqc draft|fix`) integrated with reports, status, memory,
-doctor and the draft assistant. Builds on v0.5.0's project focus mode (`focus`, `loop --only`,
-`loop --no-focus`), v0.4.0's draft assistant, workspace locks/resume/cleanup, deeper review
-scanning with protected-path and size/binary guards, optional Docker/Podman container sandbox,
-categorised/searchable lessons, PR feedback loop, HTML reports/dashboard, watch mode, and
-optional webhook/Telegram notifications.
+Current release: **v0.7.0** — makes PQC operations real: an optional native backend layer
+(`pqcrypto`/PQClean, `oqs`/liboqs, or the dependency-free pure-Python reference fallback),
+file-based key generation, addresses, signatures and authenticated KEM envelopes
+(`pqc keygen|address|sign|verify|encrypt|decrypt`), and ML-DSA-signed Work Orders enforced by
+Builder/Publisher via `--workorder-pubkey` (or `CLOUD_CIVILIZATION_WORKORDER_PUBKEY`). Builds on
+v0.6.0's PQC scanner/migration planner and scaffold (`pqc scan|plan|draft|fix`), v0.5.0's
+project focus mode (`focus`, `loop --only`, `loop --no-focus`), v0.4.0's draft assistant,
+workspace locks/resume/cleanup, deeper review scanning with protected-path and size/binary
+guards, optional Docker/Podman container sandbox, categorised/searchable lessons, PR feedback
+loop, HTML reports/dashboard, watch mode, and optional webhook/Telegram notifications.
 
 ## Results
 
@@ -92,7 +92,13 @@ collective memory ledger (`memory/civilization-memory.json`).
 git clone https://github.com/rahimira2/cloud-civilization.git
 cd cloud-civilization
 python -m pip install -e ".[dev]"
+
+# Optional native PQC backend (PQClean via pqcrypto) and AES-256-GCM/X25519 helpers
+python -m pip install -e ".[pqc,crypto]"
 ```
+
+The package has no mandatory runtime dependencies (`dependencies = []`); without the optional
+extras, PQC operations use the pure-Python reference fallback.
 
 You can also run the package without installing it from the repository root:
 
@@ -122,14 +128,21 @@ python -m civilization draft <short-name>
 #    Then write a Work Order (by an agent or a human) at workorders/<short-name>/workorder.json
 #    See docs/WORK_ORDER.md for the schema.
 
-# 3b) Post-quantum cryptography: scan, plan and scaffold a migration Work Order
+# 3b) Post-quantum cryptography: scan, plan, scaffold and real key/sign/encrypt operations
+python -m civilization pqc backend
 python -m civilization pqc scan <path-or-clone>
 python -m civilization pqc plan <path> --output workspace/<short-name>-pqc-plan.json
-python -m civilization pqc draft <path>   # or: pqc fix <path>
+python -m civilization pqc keygen --scheme ml-dsa-65 --out keys --name wallet
+python -m civilization pqc sign --key keys/wallet.secret.json --input tx.bin --output tx.sig
+python -m civilization pqc verify --key keys/wallet.public.json --input tx.bin --signature tx.sig
+python -m civilization pqc keygen --scheme hybrid-kem --out keys --name vault
+python -m civilization pqc encrypt --key keys/vault.public.json --input secret.bin --output envelope.json
+python -m civilization pqc decrypt --key keys/vault.secret.json --input envelope.json --output secret.bin
+python -m civilization pqc draft <path> --sign-key keys/wallet.secret.json   # or: pqc fix <path>
 #    Writes workspace/<name>-pqc-report.json, <name>-pqc-plan.json, and
 #    workspace/<name>-pqc/{workorder.json,pqc_bridge.py,PQC_MIGRATION.md,context-pack.md}
 #    Then build it like any Work Order (the human gate still applies):
-python -m civilization build workspace/<name>-pqc/workorder.json --dry-run
+python -m civilization build workspace/<name>-pqc/workorder.json --dry-run --workorder-pubkey keys/wallet.public.json
 python -m civilization pqc selftest --quick
 
 # 4) Builder: validate first, then execute on an isolated branch
@@ -215,17 +228,60 @@ Work Order to extend the sandbox allowlist.
 
 ### Post-quantum cryptography (PQC)
 
-`civilization pqc` adds a deterministic PQC assessment and migration workflow for blockchains,
-non-custodial wallets, custodial wallets and smart contracts:
+`civilization pqc` provides a deterministic PQC assessment, migration, and real operation
+toolkit for blockchains, non-custodial wallets, custodial wallets and smart contracts:
 
 ```bash
+# Backends and self-test
+python -m civilization pqc backend [--json]
+python -m civilization pqc selftest [--quick] [--backend auto|native|reference|pqcrypto|oqs] [--json]
+
+# Keys, addresses, signatures and authenticated envelopes
+python -m civilization pqc keygen --scheme ml-dsa-65 --out keys --name wallet [--backend auto] [--json]
+python -m civilization pqc address --key keys/wallet.public.json [--hrp pqc] [--json]
+python -m civilization pqc address --decode pqc1... [--json]
+python -m civilization pqc sign --key keys/wallet.secret.json --input tx.bin --output tx.sig [--context wallet] [--json]
+python -m civilization pqc verify --key keys/wallet.public.json --input tx.bin --signature tx.sig [--context wallet] [--json]
+python -m civilization pqc encrypt --key keys/vault.public.json --input secret.bin --output envelope.json [--aad text] [--aead auto|aes-256-gcm|reference-dem] [--json]
+python -m civilization pqc decrypt --key keys/vault.secret.json --input envelope.json --output secret.bin [--aad text] [--json]
+
+# Signed migration Work Orders
+python -m civilization pqc draft <path> [--output workorder.json] [--sign-key keys/wallet.secret.json] [--sign-backend auto] [--json]
+python -m civilization pqc fix <path> ...   # alias for draft
+python -m civilization pqc sign-workorder workorder.json --key keys/wallet.secret.json [--json]
+python -m civilization pqc verify-workorder workorder.json --key keys/wallet.public.json [--json]
+
+# Scan and migration plan
 python -m civilization pqc scan <path> [--output report.json] [--json]
 python -m civilization pqc plan <path> [--output plan.json] [--json]
-python -m civilization pqc draft <path> [--output workorder.json] [--json]
-python -m civilization pqc fix <path> [--output workorder.json] [--json]  # alias for draft
-python -m civilization pqc selftest [--quick] [--json]
 ```
 
+- **Backends** (`civilization/pqc_backend.py`): `backend=auto` selects a native backend when
+  installed (`pqcrypto`/PQClean, then `oqs`/liboqs) and otherwise falls back to the
+  dependency-free pure-Python reference implementation (`pqcrypto.py`). ML-KEM-768 and
+  ML-DSA-44/65/87 keys, ciphertexts and signatures are byte-compatible across backends.
+  Deterministic test seeds and hedged signing randomness are reference-only; `pq-ots` is
+  reference-only. Optional extras: `pip install -e ".[pqc]"` (`pqcrypto`) and
+  `pip install -e ".[crypto]"` (`cryptography` for AES-256-GCM envelopes and native X25519).
+  `pqc backend` reports availability and capabilities; `doctor` uses the selected backend's
+  quick self-test.
+- **Keys, addresses, signatures, envelopes** (`civilization/pqc_ops.py`): `pqc keygen` writes
+  `<name>.public.json` and `<name>.secret.json` (`cloud-civilization/pqc-key/v1`, scheme,
+  backend, base64 key material, versioned `pqc1...` address and SHA3-256 fingerprint). `pqc sign`
+  / `pqc verify` operate on raw file bytes with ML-DSA context separation (and single-use
+  `pq-ots`). `pqc encrypt` / `pqc decrypt` use a KEM (`hybrid-kem` or `ml-kem-768`) with
+  AES-256-GCM (HKDF-SHA256) when `cryptography` is available or the reference KEM-DEM
+  `seal`/`open_sealed` otherwise; the envelope header (`version`, `scheme`, `backend`, `aead`,
+  `kem_ciphertext`) and user AAD are authenticated. Verification failures exit `1` with a
+  structured JSON report.
+- **Signed Work Orders**: `pqc draft --sign-key` or `pqc sign-workorder` attaches an ML-DSA
+  signature over a canonical SHA-256 digest of the Work Order (excluding `signature`) plus
+  SHA-256 digests of every `from` template. Pass `--workorder-pubkey <public-key.json>` (or set
+  `CLOUD_CIVILIZATION_WORKORDER_PUBKEY`) to `build`, `orchestrate`, `resume`/`retry` or
+  `publish` to require and verify the signature; when a trust anchor is configured, missing,
+  tampered, wrong-key or wrong-scheme signatures fail closed before any mutation/push. Without a
+  trust anchor, signed Work Orders are accepted and reported as `unverified` (normal gates still
+  apply). `pq-ots` is rejected for Work Orders.
 - **Scanner** (`pqc scan`): walks code files (skipping `.git`, `node_modules`, `dist`, `target`,
   `vendor`, binaries and common build directories) and reports findings for quantum-vulnerable
   schemes and patterns: `secp256k1`, `ecdsa`, `ed25519` (critical); `rsa`, `ecdh`, `bip32`,
@@ -238,11 +294,11 @@ python -m civilization pqc selftest [--quick] [--json]
   hybrid `X25519 + ML-KEM-768` for key exchange/key wrapping.
 - **Work Order scaffold** (`pqc draft` / `pqc fix`): scans, plans, writes
   `workspace/<name>-pqc-report.json` and `workspace/<name>-pqc-plan.json`, and generates
-  `workspace/<name>-pqc/workorder.json` plus `pqc_bridge.py`, `PQC_MIGRATION.md` and
-  `context-pack.md`. The draft Work Order adds `pqc/pqc_bridge.py` and `pqc/PQC_MIGRATION.md` to
-  the target repo and verifies with the PQC self-test; it is a normal `draft: true`,
-  `pr_draft: true` Work Order, so the Builder/Reviewer/Publisher gates and human approval still
-  apply.
+  `workspace/<name>-pqc/workorder.json` plus a backend-aware `pqc_bridge.py`, `PQC_MIGRATION.md`
+  and `context-pack.md`. The draft Work Order adds `pqc/pqc_bridge.py` and
+  `pqc/PQC_MIGRATION.md` to the target repo and verifies with the PQC self-test; it is a normal
+  `draft: true`, `pr_draft: true` Work Order, so the Builder/Reviewer/Publisher gates and human
+  approval still apply.
 - **Reference toolkit** (`civilization/pqcrypto.py`): dependency-free pure-Python reference
   implementations of ML-KEM-768 (FIPS 203), ML-DSA-44/65/87 (FIPS 204), X25519 (RFC 7748),
   hybrid `X25519 + ML-KEM-768` KEM, Keccak-256, a WOTS+-style hash-based one-time signature
@@ -250,18 +306,22 @@ python -m civilization pqc selftest [--quick] [--json]
   `open_sealed` envelope. `pqc selftest` checks known vectors, round-trips and tamper rejection.
 - **Integrations**: HTML reports/dashboard show a PQC risk/findings/schemes section and column;
   `status` adds PQC fields and a `[PQC]` next action; `memory` records a `pqc` summary per target
-  and classifies PQC lessons as `security`; `doctor` runs the optional quick PQC self-test; the
-  draft assistant includes PQC artifacts in its context pack and Work Order context when present.
+  and classifies PQC lessons as `security`; `doctor` runs the backend-aware quick PQC self-test;
+  the draft assistant includes PQC artifacts in its context pack and Work Order context when
+  present; Builder/Publisher reports include Work Order signature verification status.
 
-**Honest limitations:** the bundled PQC primitives are reference/prototype code for tests,
-education and migration scaffolding. They are **not constant-time**, have **not been
-independently audited**, and have **not been validated against official NIST ACVP vectors** — do
-not use them to protect real funds. `pq-ots` is a one-time signature (never reuse a key), and the
-`seal`/`open_sealed` envelope is a reference construction, not a standardized AEAD. Production
-wallets, custodians and chains should use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) and
-a vendor HSM/KMS with PQC support, following the hybrid migration plan. The scanner is
-regex-based and heuristic: it can miss custom/obfuscated crypto or manifest-only dependencies and
-can flag documentation/comments. See [`docs/PQC.md`](docs/PQC.md) for the full guide.
+**Honest limitations:** the pure-Python reference fallback in `civilization/pqcrypto.py` is for
+tests, education and migration scaffolding. It is **not constant-time**, has **not been
+independently audited**, and has **not been validated against official NIST ACVP vectors** — do
+not use it to protect real funds. Native backends (`pqcrypto`/PQClean, `oqs`/liboqs) are optional
+and not installed by default or in CI; their security depends on the upstream library and they
+are not FIPS-validated merely by being installed. `pq-ots` is a one-time signature (never reuse a
+key) and is reference-only; `reference-dem` is a reference construction, not a standardized
+AEAD. Production wallets, custodians and chains should use audited libraries (liboqs, OpenSSL
+3.5+, BoringSSL) and a vendor HSM/KMS with PQC support, following the hybrid migration plan. The
+scanner is regex-based and heuristic: it can miss custom/obfuscated crypto or manifest-only
+dependencies and can flag documentation/comments. See [`docs/PQC.md`](docs/PQC.md) for the full
+guide.
 
 ### Backward-compatible entry points
 
@@ -303,6 +363,8 @@ New integrations should prefer `python -m civilization <command>`.
 │   ├── notify.py            # optional webhook / Telegram notifications
 │   ├── focus.py             # persisted single-project focus + loop override
 │   ├── pqcrypto.py          # pure-Python reference PQC primitives (ML-KEM, ML-DSA, hybrid KEM, addresses)
+│   ├── pqc_backend.py       # PQC backend selection (pqcrypto/oqs/reference), envelopes, self-test
+│   ├── pqc_ops.py           # key files, addresses, file sign/verify, envelopes, signed Work Orders
 │   ├── pqc.py               # PQC scanner, migration planner, Work Order/scaffold generator
 │   ├── loop.py              # one Scout -> Architect sweep (or focused-project sweep)
 │   ├── memory.py            # collective memory ledger, lesson categories/search, graph sync
@@ -370,15 +432,18 @@ New integrations should prefer `python -m civilization <command>`.
   lessons into blueprints, review reports, drafts and context packs.
 - **Doctor** checks the local runtime, `git`, `gh`, GitHub authentication, optional `graphify`,
   optional Docker/Podman, workspace writability, collective memory, Work Order validity, and the
-  optional quick PQC reference self-test.
+  backend-aware optional quick PQC self-test.
   **Status** summarizes pipeline/build/review/PR/PQC state and the next action per target, with
   optional `--watch` refresh and HTML `--dashboard`.
 - **Post-quantum cryptography** (`pqc`): scans code for quantum-vulnerable schemes, emits an
-  ordered migration plan, and generates a buildable migration Work Order + scaffold. The bundled
-  `pqcrypto` primitives are dependency-free reference code (not constant-time, not audited, not
-  NIST-validated) and must not protect real funds; production use requires audited PQC libraries
-  and HSM/KMS support. PQC findings are advisory artifacts and never bypass the Builder,
-  Reviewer, or human approval gates.
+  ordered migration plan, generates a buildable migration Work Order + scaffold, and provides
+  real key/address/sign/verify/encrypt/decrypt operations over optional native backends
+  (`pqcrypto`, `oqs`) with a pure-Python reference fallback. Work Orders can be ML-DSA signed and
+  are verified fail-closed by Builder/Publisher when a trusted public key is configured via
+  `--workorder-pubkey` or `CLOUD_CIVILIZATION_WORKORDER_PUBKEY`. The reference primitives are
+  dependency-free code (not constant-time, not audited, not NIST-validated) and must not protect
+  real funds; production use requires audited PQC libraries and HSM/KMS support. PQC findings are
+  advisory artifacts and never bypass the Builder, Reviewer, or human approval gates.
 - **Focus mode** (`focus <target>`, persisted in `workspace/focus.json`) makes `loop` skip
   Scout and process only that one project: each sweep re-runs Architect and launches the full
   pipeline if `workorders/<name>/workorder.json` exists, otherwise it stops at
@@ -418,9 +483,12 @@ reference, [`docs/PQC.md`](docs/PQC.md) for post-quantum cryptography usage and 
 - **PQC reference implementations are not production cryptography.** `civilization/pqcrypto.py`
   is pure Python for auditability, tests and migration scaffolding: it is not constant-time, not
   independently audited, and not validated against NIST ACVP vectors. Do not use it to protect
-  real funds. `pq-ots` keys are single-use, and `seal`/`open_sealed` is a reference KEM-DEM
-  construction, not a standardized AEAD. Production systems must use audited libraries (liboqs,
-  OpenSSL 3.5+, BoringSSL) or vendor HSM/KMS with PQC support.
+  real funds. Optional native backends (`pqcrypto`/PQClean, `oqs`/liboqs) can be installed with
+  `pip install -e ".[pqc]"`; CI and default installs use the reference fallback. Native backends
+  are not FIPS-validated merely by being installed, and `oqs` is not installed in the reference
+  CI environment. `pq-ots` keys are single-use and reference-only, and `reference-dem` is a
+  reference KEM-DEM construction, not a standardized AEAD. Production systems must use audited
+  libraries (liboqs, OpenSSL 3.5+, BoringSSL) or vendor HSM/KMS with PQC support.
 - The PQC scanner is regex-based and heuristic. It skips binaries and common build/vendor
   directories, and it can miss custom, obfuscated, or dependency-manifest-only cryptography while
   flagging documentation and comments. Treat its output as a starting inventory, not a complete

@@ -15,7 +15,8 @@ from . import (
     memory,
     orchestrator,
     pqc,
-    pqcrypto,
+    pqc_backend,
+    pqc_ops,
     publisher,
     report,
     reviewer,
@@ -24,6 +25,10 @@ from . import (
 )
 from . import focus as focus_module
 from .common import CivilizationError, Logger, emit_json, write_json
+from .pqcrypto import SCHEME_INFO, PQCryptoError
+
+PQC_BACKENDS = ("auto", "native", "reference", "pqcrypto", "oqs")
+PQC_AEAD_MODES = ("auto", "aes-256-gcm", "reference-dem")
 
 
 def _add_common_flags(parser: argparse.ArgumentParser, suppress: bool = False) -> None:
@@ -106,6 +111,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Extra executable name to allow in sandbox mode (repeatable)",
     )
     _add_container_flags(p)
+    p.add_argument(
+        "--workorder-pubkey",
+        help="Trusted ML-DSA public key JSON; require and verify the Work Order signature (env: CLOUD_CIVILIZATION_WORKORDER_PUBKEY)",
+    )
 
     p = sub.add_parser("review", help="Audit a Builder branch against its base branch")
     _add_common_flags(p, suppress=True)
@@ -172,6 +181,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=6 * 60 * 60,
         help="Consider a lock abandoned after this many seconds without updates (default: 21600)",
     )
+    p.add_argument(
+        "--workorder-pubkey",
+        help="Trusted ML-DSA public key JSON for Work Order signature verification (env: CLOUD_CIVILIZATION_WORKORDER_PUBKEY)",
+    )
 
     for resume_name in ("resume", "retry"):
         rp = sub.add_parser(
@@ -206,6 +219,11 @@ def build_parser() -> argparse.ArgumentParser:
             type=int,
             default=6 * 60 * 60,
             help="Consider a lock abandoned after this many seconds (default: 21600)",
+        )
+
+        rp.add_argument(
+            "--workorder-pubkey",
+            help="Trusted ML-DSA public key JSON for Work Order signature verification (env: CLOUD_CIVILIZATION_WORKORDER_PUBKEY)",
         )
 
     p = sub.add_parser("draft", help="Generate a draft Work Order and context pack from a Blueprint")
@@ -268,6 +286,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=True,
         help="Leave an existing open PR's title/body/labels/reviewers untouched",
     )
+    p.add_argument(
+        "--workorder-pubkey",
+        help="Trusted ML-DSA public key JSON; require and verify the Work Order signature (env: CLOUD_CIVILIZATION_WORKORDER_PUBKEY)",
+    )
 
     p = sub.add_parser("feedback", help="Read PR comments/reviews from GitHub for the next cycle")
     _add_common_flags(p, suppress=True)
@@ -324,19 +346,115 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_flags(pqc_draft, suppress=True)
     pqc_draft.add_argument("path", help="Directory to scan and scaffold")
     pqc_draft.add_argument("--output", help="Where to write the draft Work Order JSON")
+    pqc_draft.add_argument("--sign-key", help="Secret key JSON used to ML-DSA sign the draft Work Order")
+    pqc_draft.add_argument(
+        "--sign-backend",
+        default="auto",
+        choices=PQC_BACKENDS,
+        help="Backend for Work Order signing (default: auto)",
+    )
 
     pqc_fix = pqc_sub.add_parser("fix", help="Alias for pqc draft (generates migration Work Order)")
     _add_common_flags(pqc_fix, suppress=True)
     pqc_fix.add_argument("path", help="Directory to scan and scaffold")
     pqc_fix.add_argument("--output", help="Where to write the draft Work Order JSON")
+    pqc_fix.add_argument("--sign-key", help="Secret key JSON used to ML-DSA sign the draft Work Order")
+    pqc_fix.add_argument(
+        "--sign-backend",
+        default="auto",
+        choices=PQC_BACKENDS,
+        help="Backend for Work Order signing (default: auto)",
+    )
 
-    pqc_selftest = pqc_sub.add_parser("selftest", help="Run the PQC reference toolkit self-test")
+    pqc_selftest = pqc_sub.add_parser("selftest", help="Run the PQC toolkit self-test")
     _add_common_flags(pqc_selftest, suppress=True)
     pqc_selftest.add_argument(
         "--quick",
         action="store_true",
         help="Run only the fast hash/X25519/address/DEM checks",
     )
+    pqc_selftest.add_argument(
+        "--backend",
+        default="auto",
+        choices=PQC_BACKENDS,
+        help="Backend to self-test (default: auto selects a native backend when available)",
+    )
+
+    pqc_backends_parser = pqc_sub.add_parser(
+        "backend", help="List PQC backends (native pqcrypto/oqs and reference fallback) and capabilities"
+    )
+    _add_common_flags(pqc_backends_parser, suppress=True)
+
+    pqc_keygen = pqc_sub.add_parser(
+        "keygen", help="Generate a PQC keypair, address, and public/secret key files"
+    )
+    _add_common_flags(pqc_keygen, suppress=True)
+    pqc_keygen.add_argument("--scheme", required=True, choices=sorted(SCHEME_INFO), help="PQC scheme")
+    pqc_keygen.add_argument("--out", required=True, help="Output directory for the key files")
+    pqc_keygen.add_argument("--name", help="Base filename (default: scheme name)")
+    pqc_keygen.add_argument("--backend", default="auto", choices=PQC_BACKENDS)
+    pqc_keygen.add_argument("--hrp", default="pqc", help="Address human-readable prefix (default: pqc)")
+    pqc_keygen.add_argument("--force", action="store_true", help="Overwrite existing key files")
+
+    pqc_address = pqc_sub.add_parser("address", help="Derive or decode a versioned PQC address")
+    _add_common_flags(pqc_address, suppress=True)
+    pqc_address_group = pqc_address.add_mutually_exclusive_group(required=True)
+    pqc_address_group.add_argument("--key", help="Public key JSON or raw key file")
+    pqc_address_group.add_argument("--decode", help="Decode an existing address")
+    pqc_address.add_argument("--scheme", choices=sorted(SCHEME_INFO), help="Scheme (required for raw keys)")
+    pqc_address.add_argument("--hrp", default="pqc", help="Address human-readable prefix (default: pqc)")
+
+    pqc_sign = pqc_sub.add_parser("sign", help="Sign a file with an ML-DSA or pq-ots secret key")
+    _add_common_flags(pqc_sign, suppress=True)
+    pqc_sign.add_argument("--key", required=True, help="Secret key JSON or raw key file")
+    pqc_sign.add_argument("--input", required=True, help="File to sign, or '-' for stdin")
+    pqc_sign.add_argument("--output", required=True, help="Output raw signature file")
+    pqc_sign.add_argument("--scheme", choices=sorted(SCHEME_INFO), help="Scheme (inferred from key JSON)")
+    pqc_sign.add_argument("--context", default="", help="ML-DSA context string (default: empty)")
+    pqc_sign.add_argument("--backend", default="auto", choices=PQC_BACKENDS)
+
+    pqc_verify = pqc_sub.add_parser("verify", help="Verify a raw signature file with a public key")
+    _add_common_flags(pqc_verify, suppress=True)
+    pqc_verify.add_argument("--key", required=True, help="Public key JSON or raw key file")
+    pqc_verify.add_argument("--input", required=True, help="Signed file, or '-' for stdin")
+    pqc_verify.add_argument("--signature", required=True, help="Raw signature file")
+    pqc_verify.add_argument("--scheme", choices=sorted(SCHEME_INFO), help="Scheme (inferred from key JSON)")
+    pqc_verify.add_argument("--context", default="", help="ML-DSA context string (default: empty)")
+    pqc_verify.add_argument("--backend", default="auto", choices=PQC_BACKENDS)
+
+    pqc_encrypt = pqc_sub.add_parser("encrypt", help="Encrypt a file to a KEM public key as a JSON envelope")
+    _add_common_flags(pqc_encrypt, suppress=True)
+    pqc_encrypt.add_argument("--key", required=True, help="KEM public key JSON or raw key file")
+    pqc_encrypt.add_argument("--input", required=True, help="Plaintext file to encrypt, or '-' for stdin")
+    pqc_encrypt.add_argument("--output", required=True, help="Output envelope JSON file")
+    pqc_encrypt.add_argument("--scheme", choices=sorted(SCHEME_INFO), help="Scheme (inferred from key JSON)")
+    pqc_encrypt.add_argument("--aad", default="", help="Additional authenticated data text")
+    pqc_encrypt.add_argument("--backend", default="auto", choices=PQC_BACKENDS)
+    pqc_encrypt.add_argument("--aead", default="auto", choices=PQC_AEAD_MODES)
+
+    pqc_decrypt = pqc_sub.add_parser("decrypt", help="Decrypt a JSON envelope with a KEM secret key")
+    _add_common_flags(pqc_decrypt, suppress=True)
+    pqc_decrypt.add_argument("--key", required=True, help="KEM secret key JSON or raw key file")
+    pqc_decrypt.add_argument("--input", required=True, help="Envelope JSON file")
+    pqc_decrypt.add_argument("--output", required=True, help="Output plaintext file")
+    pqc_decrypt.add_argument("--aad", default="", help="Additional authenticated data text")
+    pqc_decrypt.add_argument("--backend", default="auto", choices=PQC_BACKENDS)
+
+    pqc_sign_wo = pqc_sub.add_parser("sign-workorder", help="ML-DSA sign a Work Order (and its templates) in place")
+    _add_common_flags(pqc_sign_wo, suppress=True)
+    pqc_sign_wo.add_argument("workorder", help="Path to the Work Order JSON file")
+    pqc_sign_wo.add_argument("--key", required=True, help="ML-DSA secret key JSON or raw key file")
+    pqc_sign_wo.add_argument("--scheme", choices=sorted(SCHEME_INFO), help="Scheme (inferred from key JSON)")
+    pqc_sign_wo.add_argument("--backend", default="auto", choices=PQC_BACKENDS)
+
+    pqc_verify_wo = pqc_sub.add_parser(
+        "verify-workorder", help="Verify a signed Work Order with a trusted ML-DSA public key"
+    )
+    _add_common_flags(pqc_verify_wo, suppress=True)
+    pqc_verify_wo.add_argument("workorder", help="Path to the Work Order JSON file")
+    pqc_verify_wo.add_argument("--key", required=True, help="Trusted ML-DSA public key JSON or raw key file")
+    pqc_verify_wo.add_argument("--scheme", choices=sorted(SCHEME_INFO), help="Scheme (inferred from key JSON)")
+    pqc_verify_wo.add_argument("--backend", default="auto", choices=PQC_BACKENDS)
 
     p = sub.add_parser("memory", help="Inspect or update the collective memory")
     _add_common_flags(p, suppress=True)
@@ -447,6 +565,7 @@ def _cmd_build(args, logger: Logger) -> int:
         container_sandbox=args.container_sandbox,
         container_image=args.container_image,
         container_engine=args.container_engine,
+        workorder_pubkey=getattr(args, "workorder_pubkey", None),
         logger=logger,
     )
     if args.json:
@@ -488,6 +607,7 @@ def _cmd_orchestrate(args, logger: Logger) -> int:
         resume=getattr(args, "resume", False),
         force_unlock=getattr(args, "force_unlock", False),
         lock_stale_seconds=getattr(args, "lock_stale_seconds", 6 * 60 * 60),
+        workorder_pubkey=getattr(args, "workorder_pubkey", None),
         workspace=args.workspace,
         logger=logger,
     )
@@ -509,6 +629,7 @@ def _cmd_resume(args, logger: Logger) -> int:
         container_engine=args.container_engine,
         force_unlock=args.force_unlock,
         lock_stale_seconds=args.lock_stale_seconds,
+        workorder_pubkey=getattr(args, "workorder_pubkey", None),
         workspace=args.workspace,
         logger=logger,
     )
@@ -586,6 +707,7 @@ def _cmd_publish(args, logger: Logger) -> int:
         reviewers=args.reviewers,
         auto_rebase=args.auto_rebase,
         update_existing=args.update_existing,
+        workorder_pubkey=getattr(args, "workorder_pubkey", None),
         workspace=args.workspace,
         logger=logger,
     )
@@ -647,6 +769,7 @@ def _cmd_focus(args, logger: Logger) -> int:
 def _cmd_pqc(args, logger: Logger) -> int:
     from pathlib import Path
 
+    exit_code = 0
     if args.pqc_command == "scan":
         report = pqc.scan_path(args.path, logger=logger)
         if getattr(args, "output", None):
@@ -671,22 +794,163 @@ def _cmd_pqc(args, logger: Logger) -> int:
             report["output"] = _display_path(out_path)
     elif args.pqc_command in ("draft", "fix"):
         report = pqc.draft_work_order(
-            args.path, output=args.output, workspace=args.workspace, logger=logger
+            args.path,
+            output=args.output,
+            workspace=args.workspace,
+            logger=logger,
+            sign_key=getattr(args, "sign_key", None),
+            sign_backend=getattr(args, "sign_backend", "auto"),
         )
     elif args.pqc_command == "selftest":
-        report = pqcrypto.self_test(include_large=not args.quick, quick=args.quick)
+        report = pqc_backend.self_test(args.backend, quick=args.quick)
         logger.info(
-            f"PQC self-test: {report['status']} ({len(report['checks'])} check(s))"
+            f"PQC self-test: {report['status']} (backend={report['backend']}, "
+            f"{len(report['checks'])} check(s))"
         )
         for item in report["checks"]:
             logger.info(f"  [{'ok' if item['ok'] else 'FAIL'}] {item['name']}")
         if report["status"] != "ok":
-            return 1
+            exit_code = 1
+    elif args.pqc_command == "backend":
+        backends = pqc_backend.list_backends()
+        available = [item["name"] for item in backends if item["available"]]
+        default_backend = pqc_backend.resolve_backend("auto")
+        report = {
+            "status": "ok",
+            "default_backend": default_backend,
+            "available_backends": available,
+            "backends": backends,
+            "capabilities": pqc_backend.capabilities(),
+        }
+        for item in backends:
+            state = "available" if item["available"] else "unavailable"
+            logger.info(
+                f"PQC backend {item['name']}: {state} "
+                f"(kind={item['kind']}, version={item['version']})"
+            )
+        logger.info(f"Default PQC backend: {default_backend}")
+    elif args.pqc_command == "keygen":
+        report = pqc_ops.write_keypair(
+            args.out,
+            args.scheme,
+            backend=args.backend,
+            name=args.name,
+            hrp=args.hrp,
+            overwrite=args.force,
+        )
+        logger.info(
+            f"PQC keygen: {report['scheme']} with backend={report['backend']} "
+            f"(public={report['public_key_size']} bytes, secret={report['secret_key_size']} bytes)"
+        )
+        logger.info(f"  public key: {report['public_key_path']}")
+        logger.info(f"  secret key: {report['secret_key_path']} (keep private)")
+        logger.info(f"  address   : {report['address']}")
+    elif args.pqc_command == "address":
+        if args.decode:
+            report = pqc_ops.decode_address_info(args.decode, hrp=args.hrp)
+            logger.info(
+                f"PQC address decoded: scheme={report['scheme']}, hrp={report['hrp']}, "
+                f"version={report['decoded']['version']}"
+            )
+        else:
+            report = pqc_ops.address_for_key(args.key, scheme=args.scheme, hrp=args.hrp)
+            logger.info(f"PQC address ({report['scheme']}): {report['address']}")
+    elif args.pqc_command == "sign":
+        report = pqc_ops.sign_file(
+            args.input,
+            args.output,
+            args.key,
+            scheme=args.scheme,
+            context=args.context,
+            backend=args.backend,
+        )
+        logger.info(
+            f"PQC signature: {report['scheme']} with backend={report['backend']} "
+            f"({report['signature_size']} bytes) -> {report['signature_path']}"
+        )
+    elif args.pqc_command == "verify":
+        report = pqc_ops.verify_file(
+            args.input,
+            args.signature,
+            args.key,
+            scheme=args.scheme,
+            context=args.context,
+            backend=args.backend,
+        )
+        if report["valid"]:
+            logger.info(
+                f"PQC signature valid: {report['scheme']} with backend={report['backend']}"
+            )
+        else:
+            logger.warn(
+                f"PQC signature INVALID: {report['scheme']} with backend={report['backend']}"
+            )
+            exit_code = 1
+    elif args.pqc_command == "encrypt":
+        report = pqc_ops.encrypt_file(
+            args.input,
+            args.output,
+            args.key,
+            scheme=args.scheme,
+            aad=args.aad,
+            backend=args.backend,
+            aead=args.aead,
+        )
+        logger.info(
+            f"PQC envelope: {report['scheme']} with backend={report['backend']} "
+            f"and aead={report['aead']} -> {report['output']}"
+        )
+    elif args.pqc_command == "decrypt":
+        report = pqc_ops.decrypt_file(
+            args.input,
+            args.output,
+            args.key,
+            aad=args.aad,
+            backend=args.backend,
+        )
+        logger.info(
+            f"PQC decrypted: {report['scheme']} ({report['plaintext_size']} bytes) -> {report['output']}"
+        )
+    elif args.pqc_command == "sign-workorder":
+        report = pqc_ops.sign_workorder_file(
+            args.workorder,
+            args.key,
+            scheme=args.scheme,
+            backend=args.backend,
+        )
+        logger.info(
+            f"PQC Work Order signed: {report['scheme']} with backend={report['backend']} "
+            f"fingerprint={report['public_key_fingerprint']}"
+        )
+    elif args.pqc_command == "verify-workorder":
+        try:
+            report = pqc_ops.verify_workorder_file(
+                args.workorder,
+                args.key,
+                scheme=args.scheme,
+                backend=args.backend,
+            )
+        except PQCryptoError as exc:
+            report = {
+                "status": "invalid",
+                "action": "verify-workorder",
+                "valid": False,
+                "workorder": str(Path(args.workorder).expanduser().resolve()),
+                "error": str(exc),
+            }
+            logger.warn(f"PQC Work Order signature INVALID: {exc}")
+            exit_code = 1
+        else:
+            report["valid"] = True
+            logger.info(
+                f"PQC Work Order signature valid: {report['scheme']} "
+                f"with backend={report['backend']} fingerprint={report['public_key_fingerprint']}"
+            )
     else:
         return 1
     if args.json:
         emit_json(report)
-    return 0
+    return exit_code
 
 
 def _cmd_memory(args, logger: Logger) -> int:
@@ -856,7 +1120,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     try:
         return handlers[args.command](args, logger)
-    except (CivilizationError, OSError) as exc:
+    except (CivilizationError, OSError, PQCryptoError) as exc:
         logger.error(str(exc))
         if args.json:
             emit_json({"status": "error", "error": str(exc)})

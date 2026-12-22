@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cloud-civilization"
-version = "0.6.0"
+version = "0.7.0"
 description = "A human-gated autonomous repair pipeline for GitHub repositories."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -14,6 +14,8 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
+pqc = ["pqcrypto>=1.0"]
+crypto = ["cryptography>=41"]
 
 [project.scripts]
 civilization = "civilization.cli:main"

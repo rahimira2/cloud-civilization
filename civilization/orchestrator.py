@@ -85,6 +85,7 @@ def orchestrate(
     resume: bool = False,
     force_unlock: bool = False,
     lock_stale_seconds: int = DEFAULT_STALE_SECONDS,
+    workorder_pubkey: str | None = None,
     workspace=None,
     logger: Logger | None = None,
 ) -> tuple[int, dict]:
@@ -113,6 +114,7 @@ def orchestrate(
             container_image=container_image,
             container_engine=container_engine,
             resume=resume,
+            workorder_pubkey=workorder_pubkey,
             workspace=workspace,
             logger=logger,
         )
@@ -132,6 +134,7 @@ def resume(
     container_engine: str | None = None,
     force_unlock: bool = False,
     lock_stale_seconds: int = DEFAULT_STALE_SECONDS,
+    workorder_pubkey: str | None = None,
     workspace=None,
     logger: Logger | None = None,
 ) -> tuple[int, dict]:
@@ -149,6 +152,7 @@ def resume(
         resume=True,
         force_unlock=force_unlock,
         lock_stale_seconds=lock_stale_seconds,
+        workorder_pubkey=workorder_pubkey,
         workspace=workspace,
         logger=logger,
     )
@@ -167,6 +171,7 @@ def _orchestrate_locked(
     container_image: str | None,
     container_engine: str | None,
     resume: bool,
+    workorder_pubkey: str | None,
     workspace: Path,
     logger: Logger,
 ) -> tuple[int, dict]:
@@ -363,6 +368,8 @@ def _orchestrate_locked(
                 build_cmd += ["--container-engine", str(effective_engine)]
         for name in allowed_extra:
             build_cmd += ["--allow-command", name]
+        if workorder_pubkey:
+            build_cmd += ["--workorder-pubkey", str(workorder_pubkey)]
         result = _run_stage(build_cmd)
         build_report = read_json(workspace / f"{repo_name}-build-report.json") or {}
         build_status = build_report.get("status") if isinstance(build_report, dict) else None

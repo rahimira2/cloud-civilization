@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 import sys
 
-from . import __version__, memory, pqcrypto
+from . import __version__, memory, pqc_backend
 from .common import (
     ROOT,
     Logger,
@@ -100,16 +100,27 @@ def run_doctor(
             )
         )
 
-    # Post-quantum cryptography reference toolkit (built in, no external deps)
+    # Post-quantum cryptography toolkit (native backend when installed, reference fallback)
     try:
-        pqc_result = pqcrypto.self_test(quick=True)
+        pqc_result = pqc_backend.self_test("auto", quick=True)
         if pqc_result.get("status") == "ok":
+            backend = pqc_result.get("backend", "reference")
+            native = [
+                name
+                for name in pqc_result.get("available_backends", [])
+                if name != "reference"
+            ]
+            suffix = (
+                f"native available: {', '.join(native)}"
+                if native
+                else "reference fallback only, not audited"
+            )
             checks.append(
                 _check(
                     "pqc",
                     "ok",
-                    "PQC reference toolkit self-test passed "
-                    f"({len(pqc_result.get('checks', []))} quick checks; reference only, not audited)",
+                    "PQC self-test passed "
+                    f"(backend={backend}, {len(pqc_result.get('checks', []))} checks; {suffix})",
                     required=False,
                 )
             )

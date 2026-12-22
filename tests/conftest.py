@@ -28,6 +28,7 @@ def isolated_memory_dir(tmp_path, monkeypatch):
         "CLOUD_CIVILIZATION_TELEGRAM_BOT_TOKEN",
         "CLOUD_CIVILIZATION_TELEGRAM_CHAT_ID",
         "CLOUD_CIVILIZATION_CONTAINER_ENGINE",
+        "CLOUD_CIVILIZATION_WORKORDER_PUBKEY",
     ):
         monkeypatch.delenv(name, raising=False)
 

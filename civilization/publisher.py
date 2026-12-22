@@ -6,7 +6,7 @@ import json
 import re
 import time
 
-from . import memory, notify
+from . import memory, notify, pqc_ops
 from . import report as report_module
 from .common import (
     ROOT,
@@ -22,6 +22,7 @@ from .common import (
     run_command,
     write_json,
 )
+from .pqcrypto import PQCryptoError
 from .state import PipelineStatus, transition
 from .workorder import WorkOrderError, load_work_order
 
@@ -256,6 +257,7 @@ def publish(
     update_existing: bool = True,
     workspace=None,
     logger: Logger | None = None,
+    workorder_pubkey: str | None = None,
 ) -> tuple[int, dict]:
     """Publish a reviewed branch as a PR after explicit approval; return (exit_code, report)."""
     workspace = resolve_workspace(workspace)
@@ -281,6 +283,24 @@ def publish(
         workorder = load_work_order(workorder_path)
     except WorkOrderError as exc:
         raise PublisherError(str(exc)) from exc
+
+    trust_key = pqc_ops.resolve_trusted_pubkey(workorder_pubkey)
+    workorder_signature = None
+    if trust_key:
+        try:
+            workorder_signature = pqc_ops.verify_workorder_file(workorder_path, trust_key)
+        except PQCryptoError as exc:
+            raise PublisherError(f"Work Order signature verification failed: {exc}") from exc
+        logger.info(
+            f"Work Order signature verified: scheme={workorder_signature['scheme']}, "
+            f"backend={workorder_signature['backend']}, "
+            f"fingerprint={workorder_signature['public_key_fingerprint']}"
+        )
+    elif isinstance(workorder.get("signature"), dict):
+        workorder_signature = {
+            "status": "unverified",
+            "reason": "no trusted public key configured",
+        }
 
     # --- Gate 1: pipeline status -------------------------------------------
     status = pipeline.get("status") if isinstance(pipeline, dict) else None
@@ -450,6 +470,7 @@ def publish(
         "reviewers": merged_reviewers,
         "rebased": rebased,
         "auto_rebase": auto_rebase,
+        "workorder_signature": workorder_signature,
     }
     if dry_run:
         logger.info("DRY RUN: validation passed; nothing pushed or created.")
@@ -594,6 +615,7 @@ def publish(
         "updated_existing": updated_existing,
         "force_with_lease": True,
         "human_approved": True,
+        "workorder_signature": workorder_signature,
         "published_at": now(),
     }
     write_json(publish_path, report)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from . import pqc_ops
 from .common import (
     CivilizationError,
     Logger,
@@ -15,6 +16,7 @@ from .common import (
     run_command,
     write_json,
 )
+from .pqcrypto import PQCryptoError
 from .sandbox import (
     CONTAINER_ENGINES,
     DEFAULT_CONTAINER_IMAGE,
@@ -99,6 +101,7 @@ def build(
     container_image: str | None = None,
     container_engine: str | None = None,
     logger: Logger | None = None,
+    workorder_pubkey: str | None = None,
 ) -> tuple[int, dict]:
     """Execute (or validate, with *dry_run*) a Work Order; return (exit_code, report)."""
     workspace = resolve_workspace(workspace)
@@ -108,6 +111,23 @@ def build(
         work_order_path = work_order_path.resolve()
 
     order = load_work_order(work_order_path)
+    trust_key = pqc_ops.resolve_trusted_pubkey(workorder_pubkey)
+    workorder_signature = None
+    if trust_key:
+        try:
+            workorder_signature = pqc_ops.verify_workorder_file(work_order_path, trust_key)
+        except PQCryptoError as exc:
+            raise CivilizationError(f"Work Order signature verification failed: {exc}") from exc
+        logger.info(
+            f"Work Order signature verified: scheme={workorder_signature['scheme']}, "
+            f"backend={workorder_signature['backend']}, "
+            f"fingerprint={workorder_signature['public_key_fingerprint']}"
+        )
+    elif isinstance(order.get("signature"), dict):
+        workorder_signature = {
+            "status": "unverified",
+            "reason": "no trusted public key configured",
+        }
     repo_name = order["repo_name"]
     repo_dir = workspace / repo_name
     branch = order["branch"]
@@ -147,6 +167,7 @@ def build(
             "container_sandbox": effective_container,
             "container_image": image if effective_container else None,
             "container_engine": resolved_engine if effective_container else None,
+            "workorder_signature": workorder_signature,
         }
         if effective_sandbox and not effective_container:
             plan["allowed_commands"] = sorted(allowed_command_names(allowed_extra))
@@ -180,6 +201,7 @@ def build(
         "container_sandbox": effective_container,
         "container_image": image if effective_container else None,
         "container_engine": resolved_engine if effective_container else None,
+        "workorder_signature": workorder_signature,
         "env_scrubbed": True,
         "steps": [],
         "files_written": [],
