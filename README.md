@@ -4,101 +4,77 @@
 >
 > یک خط لوله‌ی ترمیم خودکار و انسان‌محور برای مخازن گیت‌هاب
 
+[![CI](https://github.com/rahimira2/cloud-civilization/actions/workflows/ci.yml/badge.svg)](https://github.com/rahimira2/cloud-civilization/actions/workflows/ci.yml)
+[![PyPI version](https://img.shields.io/pypi/v/cloud-civilization.svg)](https://pypi.org/project/cloud-civilization/)
+[![Python versions](https://img.shields.io/pypi/pyversions/cloud-civilization.svg)](https://pypi.org/project/cloud-civilization/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Code style: ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+[![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)](pyproject.toml)
+
 ---
 
 ## 🎯 What Is This?
 
-Cloud Civilization is an **experimental multi-agent automation system** that:
+Cloud Civilization is an **experimental multi-agent automation system** that turns "help wanted" issues into production-ready Pull Requests — with a human in the loop at every critical decision point.
 
-1. **Scouts** GitHub for repositories needing help (via `gh search`)
-2. **Maps** each target's structure (cloning, graph extraction, structural scan)
-3. **Produces** a *Completion Blueprint* — a machine-readable analysis of what's unfinished
-4. **Executes** a declared **Work Order** on an isolated branch (with sandboxing, verification, rollback)
-5. **Reviews** the resulting diff + runs tests (full-file audit, secret scanning, pattern checks)
-6. **Stops** at a human approval gate — **never pushes upstream autonomously**
-7. **Publishes** a Pull Request only after explicit `--approved` and a clean `APPROVE` verdict
-
-The system is designed for **reproducibility**: every published PR traces back to a concrete Work Order under `workorders/`, a pipeline state log, and a collective memory ledger.
-
----
-
-## 🏗️ Architecture Overview
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                         CLOUD CIVILIZATION PIPELINE                         │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  ┌─────────┐     ┌──────────────┐     ┌───────────┐     ┌──────────────┐   │
-│  │ SCOUT   │────▶│  ARCHITECT   │────▶│  BUILDER  │────▶│  REVIEWER    │   │
-│  │ gh search│    │ clone + scan │    │ apply WO  │    │ diff + tests │   │
-│  └─────────┘     └──────────────┘     └───────────┘     └──────────────┘   │
-│       │                │                   │                   │             │
-│       ▼                ▼                   ▼                   ▼             │
-│  candidates      Blueprint +           branch +           verdict:          │
-│  (JSON)          context pack           patch +            APPROVE /        │
-│                  (graphify)             build report     REQUEST_CHANGES   │
-│                                                                             │
-│                                                          │                  │
-│                                                          ▼                  │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │                    HUMAN GATE: awaiting_human_approval              │   │
-│  │  (Pipeline stops here — no autonomous push to upstream)             │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                          │                  │
-│                                                          ▼                  │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │                    PUBLISHER (--approved)                           │   │
-│  │  fork → force-with-lease push → PR (draft/labels/reviewers)        │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │              CROSS-CUTTING CONCERNS                                 │   │
-│  │  🔒 Collective Memory  •  🔐 Sandbox/Container  •  🩺 Doctor        │   │
-│  │  🔁 Resume/Retry       •  📊 Status/Dashboard   •  🔔 Notifications │   │
-│  │  🔬 Post-Quantum Crypto (PQC)                                        │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    S[SCOUT<br/>gh search] -->|candidate repos| A[ARCHITECT<br/>clone + graphify + scan]
+    A -->|Completion Blueprint| H[HUMAN / AGENT<br/>writes Work Order]
+    H -->|workorder.json| B[BUILDER<br/>apply + verify + commit]
+    B -->|branch + patch| R[REVIEWER<br/>diff scan + test commands]
+    R -->|REQUEST_CHANGES| B
+    R -->|APPROVE| G{HUMAN GATE<br/>awaiting_human_approval}
+    G -->|publish --approved| P[PUBLISHER<br/>fork + push + PR]
+    P --> PR[Pull Request]
+    A -.-> M[(Collective Memory)]
+    B -.-> M
+    R -.-> M
+    P -.-> M
+    L[LOOP / scheduler] -.-> S
+    L -.-> A
 ```
 
-### Deterministic Pipeline vs. Agent/Human Work
+### The Core Idea
 
-| Layer | Responsibility | Location |
-| :--- | :--- | :--- |
-| **Deterministic Pipeline** | Scouting, cloning, graph extraction, structural scanning, Work Order execution, test runs, diff auditing, state transitions, memory updates, fork/PR publication | `civilization/` (Python package + CLI) |
-| **Agent / Human Work** | Reading a Blueprint, deciding what to repair, writing the Work Order (`files`, `commands`, commit message, PR body), responding to review feedback | OpenCode agents or a human; Work Order is a JSON file |
+| What most automation does | What Cloud Civilization does |
+| :--- | :--- |
+| Generates code with LLMs | **Executes declared, auditable Work Orders** |
+| Pushes directly to `main` | **Stops at human gate** — never pushes autonomously |
+| Black-box changes | **Full traceability**: Blueprint → Work Order → Patch → Review → PR |
+| One-shot runs | **Resumable pipeline** with per-target locks and state machine |
+| No memory | **Collective memory** of lessons, feedback, and patterns across runs |
 
-> **Key principle:** The Python package does **not** generate code by itself. It executes and audits a declared Work Order. The `draft` command can derive a skeleton + context pack to speed up authoring.
+> **Philosophy:** Deterministic automation for the mechanical parts; human/agent judgment for the creative parts. The Python package executes and audits — it does not "invent" repairs.
 
 ---
 
 ## 📦 Current Release: **v0.7.0**
 
-| Version | Focus | Key Capabilities |
+| Version | Codename | Focus |
 | :--- | :--- | :--- |
-| **v0.7.0** | **Real PQC Operations** | Native backends (`pqcrypto`/PQClean, `oqs`/liboqs) with reference fallback; file-based keygen, addresses, signatures, authenticated KEM envelopes; ML-DSA-signed Work Orders enforced by Builder/Publisher via trust anchor |
-| **v0.6.0** | PQC Foundation | Quantum-vulnerability scanner, migration planner, scaffold generator (`pqc scan\|plan\|draft\|fix`), reference toolkit (ML-KEM, ML-DSA, hybrid KEM, pq-ots, pqc1... addresses) |
-| **v0.5.0** | Focus Mode | Single-project focus (`focus`, `loop --only`, `loop --no-focus`), workspace locks, resume/cleanup |
-| **v0.4.0** | Draft Assistant | Draft skeleton + context pack, deeper review scanning, protected-path guards, Docker/Podman sandbox, categorized lessons, PR feedback loop, HTML reports/dashboard, watch mode, webhook/Telegram notifications |
+| **v0.7.0** | **PQC Operations** | Native backends (`pqcrypto`/PQClean, `oqs`/liboqs) with reference fallback; file-based keygen, addresses, signatures, authenticated KEM envelopes; ML-DSA-signed Work Orders enforced by Builder/Publisher via trust anchor |
+| v0.6.0 | PQC Foundation | Quantum-vulnerability scanner, migration planner, scaffold generator (`pqc scan\|plan\|draft\|fix`), reference toolkit |
+| v0.5.0 | Focus Mode | Single-project focus, workspace locks, resume/cleanup |
+| v0.4.0 | Draft Assistant | Draft skeleton + context pack, deeper review, Docker/Podman sandbox, categorized lessons, PR feedback, HTML reports, webhook/Telegram |
+
+👉 **[Full Changelog](CHANGELOG.md)** | 👉 **[Upgrade Guide](docs/UPGRADE.md)**
 
 ---
 
 ## 🏆 Proven Results
 
-Seven upstream Pull Requests produced by the reference deployment:
+Seven upstream Pull Requests produced by the reference deployment — each traceable to a Work Order under [`workorders/`](workorders/):
 
-| Upstream Repository | Pull Request | Focus |
+| Repository | PR | Focus |
 | :--- | :--- | :--- |
-| `cli/cli` | [#15397](https://github.com/cli/cli/pull/15397) | Validate full 40-char SHA for `--match-head-commit`, clarify help, add regression test |
-| `ddo/fast` | [#28](https://github.com/ddo/fast/pull/28) | Fix unit flag validation, harden output concurrency, add tests and CI |
-| `epalmans/helpwanted` | [#2](https://github.com/epalmans/helpwanted/pull/2) | Harden dependency URL parsing, add tests and CI |
-| `frozzare/helpwanted` | [#1](https://github.com/frozzare/helpwanted/pull/1) | Modernize to Go modules, fix query building, add tests and CI |
-| `laurandarius/Issues-Hunt` | [#8](https://github.com/laurandarius/Issues-Hunt/pull/8) | Extract search URL helpers, add tests, CI and license |
-| `m0nt4ld0/crucigrama` | [#61](https://github.com/m0nt4ld0/crucigrama/pull/61) | Fix print and view-answers bugs, add tests, CI and license |
-| `ShinNoNoir/twitterwebsearch` | [#17](https://github.com/ShinNoNoir/twitterwebsearch/pull/17) | Modernize to Python 3, handle non-JSON responses, add tests and CI |
-
-Each row maps to a Work Order under [`workorders/`](workorders/) and an entry in the collective memory ledger (`memory/civilization-memory.json`).
+| `cli/cli` | [#15397](https://github.com/cli/cli/pull/15397) | Validate full 40-char SHA, clarify help, add regression test |
+| `ddo/fast` | [#28](https://github.com/ddo/fast/pull/28) | Fix unit flag validation, harden concurrency, add tests/CI |
+| `epalmans/helpwanted` | [#2](https://github.com/epalmans/helpwanted/pull/2) | Harden dependency URL parsing, add tests/CI |
+| `frozzare/helpwanted` | [#1](https://github.com/frozzare/helpwanted/pull/1) | Modernize to Go modules, fix queries, add tests/CI |
+| `laurandarius/Issues-Hunt` | [#8](https://github.com/laurandarius/Issues-Hunt/pull/8) | Extract search helpers, add tests, CI, license |
+| `m0nt4ld0/crucigrama` | [#61](https://github.com/m0nt4ld0/crucigrama/pull/61) | Fix print/view-answers bugs, add tests/CI/license |
+| `ShinNoNoir/twitterwebsearch` | [#17](https://github.com/ShinNoNoir/twitterwebsearch/pull/17) | Modernize to Python 3, handle non-JSON, add tests/CI |
 
 ---
 
@@ -106,27 +82,34 @@ Each row maps to a Work Order under [`workorders/`](workorders/) and an entry in
 
 ### Prerequisites
 
-- **Python 3.10+**
-- **Git**
-- **GitHub CLI** (`gh`) — authenticated via `gh auth login`
-- *Optional:* `graphify` CLI on `PATH` for graph-backed analysis (falls back to `git clone` if absent)
-- *Optional:* **Docker** or **Podman** for `--container-sandbox` (fails closed with warning if unavailable)
+| Tool | Required? | Purpose |
+| :--- | :---: | :--- |
+| Python 3.10+ | ✅ | Runtime |
+| Git | ✅ | Repository operations |
+| [GitHub CLI (`gh`)](https://cli.github.com/) | ✅ | Search, auth, PR operations |
+| `graphify` CLI | ⭕ | Graph-backed analysis (falls back to `git clone`) |
+| Docker / Podman | ⭕ | `--container-sandbox` isolation |
 
 ### Installation
 
 ```bash
-# Clone and install in development mode
+# 1. Clone
 git clone https://github.com/rahimira2/cloud-civilization.git
 cd cloud-civilization
+
+# 2. Install in development mode (includes test deps)
 python -m pip install -e ".[dev]"
 
-# Optional: native PQC backend (PQClean via pqcrypto) + AES-256-GCM / X25519 helpers
+# 3. Optional: native PQC backend + AES-256-GCM / X25519 helpers
 python -m pip install -e ".[pqc,crypto]"
+
+# 4. Verify
+python -m civilization doctor
 ```
 
 > **Zero mandatory runtime dependencies** (`dependencies = []` in `pyproject.toml`). Without optional extras, PQC operations use the pure-Python reference fallback.
 
-You can also run without installing:
+### Run Without Installing
 
 ```bash
 python -m civilization --help
@@ -134,24 +117,21 @@ python -m civilization --help
 
 ---
 
-## 🔄 Complete Workflow
+## 🔄 Complete Workflow (10 Steps)
 
 ### 0️⃣ Doctor — Environment Diagnostics
-
 ```bash
 python -m civilization doctor
 # Checks: Python, git, gh, gh auth, graphify, Docker/Podman, workspace, memory, Work Order validity, PQC backend self-test
 ```
 
 ### 1️⃣ Scout — Find Candidates
-
 ```bash
 python -m civilization scout --query "label:help-wanted" --limit 5
 # Outputs candidate repositories as JSON
 ```
 
 ### 2️⃣ Architect — Analyze a Target
-
 ```bash
 python -m civilization analyze https://github.com/<owner>/<repo> --name <short-name>
 # Clones, extracts graph (if graphify available), runs structural scan
@@ -159,7 +139,6 @@ python -m civilization analyze https://github.com/<owner>/<repo> --name <short-n
 ```
 
 ### 3️⃣ Draft Assistant — Work Order Skeleton (Optional)
-
 ```bash
 python -m civilization draft <short-name>
 # Writes: workspace/<short-name>-workorder-draft.json + <short-name>-context-pack.md
@@ -168,13 +147,12 @@ python -m civilization draft <short-name>
 ```
 
 ### 3b) Post-Quantum Cryptography — Scan, Plan & Real Operations
-
 ```bash
-# ── Backends & Self-Test ───────────────────────────────────────────────
+# ─── Backends & Self-Test ───────────────────────────────────────────────
 python -m civilization pqc backend [--json]
 python -m civilization pqc selftest [--quick] [--backend auto|native|reference|pqcrypto|oqs] [--json]
 
-# ── Keys, Addresses, Signatures, Authenticated Envelopes ──────────────
+# ─── Keys, Addresses, Signatures, Authenticated Envelopes ──────────────
 python -m civilization pqc keygen --scheme ml-dsa-65 --out keys --name wallet [--backend auto] [--json]
 python -m civilization pqc address --key keys/wallet.public.json [--hrp pqc] [--json]
 python -m civilization pqc address --decode pqc1... [--json]
@@ -184,19 +162,19 @@ python -m civilization pqc keygen --scheme hybrid-kem --out keys --name vault [-
 python -m civilization pqc encrypt --key keys/vault.public.json --input secret.bin --output envelope.json [--aad text] [--aead auto|aes-256-gcm|reference-dem] [--json]
 python -m civilization pqc decrypt --key keys/vault.secret.json --input envelope.json --output secret.bin [--aad text] [--json]
 
-# ── Signed Migration Work Orders ──────────────────────────────────────
+# ─── Signed Migration Work Orders ──────────────────────────────────────
 python -m civilization pqc draft <path> [--output workorder.json] [--sign-key keys/wallet.secret.json] [--sign-backend auto] [--json]
 python -m civilization pqc fix <path> ...                    # alias for draft
 python -m civilization pqc sign-workorder workorder.json --key keys/wallet.secret.json [--json]
 python -m civilization pqc verify-workorder workorder.json --key keys/wallet.public.json [--json]
 
-# ── Scan & Migration Plan ─────────────────────────────────────────────
+# ─── Scan & Migration Plan ─────────────────────────────────────────────
 python -m civilization pqc scan <path> [--output report.json] [--json]
 python -m civilization pqc plan <path> [--output plan.json] [--json]
 ```
+👉 **Deep dive:** [`docs/PQC.md`](docs/PQC.md) — backends, key files, scanner rules, planner, signed Work Orders, reference toolkit, integrations, production guidance, honest limitations.
 
 ### 4️⃣ Builder — Validate & Execute
-
 ```bash
 # Dry-run first (no mutations)
 python -m civilization build workorders/<short-name>/workorder.json --dry-run
@@ -209,7 +187,6 @@ python -m civilization build workorders/<short-name>/workorder.json --container-
 ```
 
 ### 5️⃣ Reviewer — Audit & Test
-
 ```bash
 python -m civilization review <short-name> --base auto --sandbox \
   --test-command "pytest -q" --test-command "ruff check ."
@@ -218,7 +195,6 @@ python -m civilization review <short-name> --base auto --sandbox \
 ```
 
 ### 6️⃣ Orchestrator — Full Pipeline (Analyze → Build → Review)
-
 ```bash
 # Run pipeline, stops at human gate
 python -m civilization orchestrate --repo-name <short-name> --base auto --sandbox
@@ -229,7 +205,6 @@ python -m civilization orchestrate --repo-name <short-name> --resume
 ```
 
 ### 7️⃣ Publisher — Gated Publication
-
 ```bash
 # Inspect plan first
 python -m civilization publish <short-name> --approved --dry-run
@@ -243,7 +218,6 @@ python -m civilization publish <short-name> --approved
 ```
 
 ### 7b) Feedback Loop
-
 ```bash
 python -m civilization feedback <short-name>
 # Pulls PR comments/reviews → workspace/<short-name>-pr-feedback.json
@@ -251,7 +225,6 @@ python -m civilization feedback <short-name>
 ```
 
 ### 8️⃣ Status, Reports & Housekeeping
-
 ```bash
 python -m civilization status                           # Overview of all targets
 python -m civilization status <short-name> --json       # Machine-readable detail
@@ -262,7 +235,6 @@ python -m civilization cleanup                          # Clean entire workspace
 ```
 
 ### 9️⃣ Autonomous Sweep
-
 ```bash
 # Scout → filter → analyze → (pipeline if Work Order exists)
 python -m civilization loop --limit 10 --max-targets 1
@@ -277,7 +249,6 @@ python -m civilization loop --no-focus           # Ignore saved focus for this s
 ```
 
 ### 🔟 Collective Memory
-
 ```bash
 python -m civilization memory summary
 python -m civilization memory show <short-name>
@@ -290,17 +261,16 @@ python -m civilization memory search "token" --category security --language pyth
 
 ## ⚙️ Global Options
 
-Every command accepts:
-
 | Option | Description |
 | :--- | :--- |
 | `--workspace <dir>` | Override workspace root (default: `workspace/`) |
 | `CLOUD_CIVILIZATION_WORKSPACE` | Environment variable for workspace |
 | `--json` | Machine-readable JSON output |
 | `--verbose` | Debug logging |
+| `CLOUD_CIVILIZATION_MEMORY_DIR` | Override memory ledger location |
 
 Artifacts are written under `workspace/` (blueprints, clones, patches, reports, pipeline state).
-Collective memory lives under `memory/` (override with `CLOUD_CIVILIZATION_MEMORY_DIR`).
+Collective memory lives under `memory/`.
 
 ---
 
@@ -587,7 +557,7 @@ Errors for invalid keys/lengths/seeds/parameters/addresses/tampered envelopes ra
 
 **Production guidance:** Use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) or vendor HSM/KMS with FIPS 203/204 support for real funds. Follow the hybrid migration plan.
 
-See [`docs/PQC.md`](docs/PQC.md) for the complete guide.
+👉 **Complete guide:** [`docs/PQC.md`](docs/PQC.md)
 
 ---
 
@@ -628,7 +598,8 @@ See [`docs/PQC.md`](docs/PQC.md) for the complete guide.
 ├── docs/
 │   ├── ARCHITECTURE.md      # Components, state machine, artifacts, safety model
 │   ├── PQC.md               # Post-quantum cryptography guide, commands, honest limitations
-│   └── WORK_ORDER.md        # Work Order schema and execution semantics
+│   ├── WORK_ORDER.md        # Work Order schema and execution semantics
+│   └── UPGRADE.md           # Version upgrade guide
 ├── tools/fix_workorder.py   # Helper to inline `from` file references
 ├── tests/                   # pytest suite (unit + end-to-end with local git repos)
 ├── .github/workflows/ci.yml # Lint + tests on Python 3.10 and 3.12
@@ -717,6 +688,32 @@ Scans for quantum-vulnerable schemes, emits ordered migration plan, generates bu
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Full state machine, component reference, artifacts, safety model, exit codes, extension points |
 | [`docs/PQC.md`](docs/PQC.md) | Complete PQC guide: backends, commands, key files, scanner, planner, Work Order signing, reference toolkit, integrations, production guidance, honest limitations |
 | [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md) | Work Order schema, field reference, execution semantics, signed Work Orders, Builder/Publisher integration, PR feedback loop |
+| [`docs/UPGRADE.md`](docs/UPGRADE.md) | Version upgrade guide and migration notes |
+
+---
+
+## ❓ FAQ
+
+**Q: Does this replace human developers?**  
+A: No. It automates the *mechanical* parts (scouting, cloning, scanning, applying declared changes, running tests, creating PRs). The *judgment* — what to fix and how — comes from a human or an agent writing the Work Order.
+
+**Q: Can I use this without GitHub?**  
+A: Currently GitHub-specific (`gh` CLI, GitHub API). The core pipeline (Builder, Reviewer, Orchestrator) is Git-agnostic and could be adapted.
+
+**Q: Is the PQC reference implementation safe for production?**  
+A: **No.** See [Honest Limitations](#-honest-limitations). Use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) or vendor HSM/KMS with PQC support.
+
+**Q: How does this differ from Dependabot / Renovate / GitHub Actions?**  
+A: Those automate *dependency updates*. Cloud Civilization automates *arbitrary code repairs* declared in a Work Order, with full audit trail, sandboxing, and human gate.
+
+**Q: Can I run multiple pipelines in parallel?**  
+A: Per-target locks prevent concurrent runs on the same target. Distinct targets share one workspace and global memory. For true isolation, use separate workspaces (`--workspace` or `CLOUD_CIVILIZATION_WORKSPACE`).
+
+**Q: What if the Reviewer misses something?**  
+A: The Reviewer is a heuristic scanner + configured tests. It is not a proof of correctness. Human review of the PR remains essential — that's why the human gate exists.
+
+**Q: How do I contribute a new PQC scheme?**  
+A: Extend `_RULES`, `SCHEME_TO_REPLACEMENT`, `DEFAULT_PRIORITY`, `QUANTUM_BROKEN` in `civilization/pqc.py`; add address versions/schemes in `civilization/pqcrypto.py` and backend adapters in `civilization/pqc_backend.py`. Keep the reference/not-audited labeling in docs and scaffolds.
 
 ---
 
@@ -765,6 +762,10 @@ Targets without a Work Order stop at `awaiting_builder_work_order` for a Builder
 2. **Run checks:** `ruff check .` and `pytest -q` before opening a PR
 3. **Work Orders:** Keep minimal, reproducible, free of secrets or unrelated refactors
 4. **Schema changes:** Update `docs/WORK_ORDER.md` if you change the Work Order schema, and add tests for behavior changes
+5. **Documentation:** Update relevant docs in `docs/` for any user-facing changes
+6. **Changelog:** Add entry to `CHANGELOG.md` under "Unreleased" section
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for detailed guidelines.
 
 ---
 
@@ -778,7 +779,16 @@ Work Orders may include source or test templates derived from upstream repositor
 
 ## 🔗 Links
 
-- **Repository:** https://github.com/rahimira2/cloud-civilization
-- **Issues:** https://github.com/rahimira2/cloud-civilization/issues
-- **Pull Requests:** https://github.com/rahimira2/cloud-civilization/pulls
-- **Actions (CI):** https://github.com/rahimira2/cloud-civilization/actions
+| Resource | Link |
+| :--- | :--- |
+| **Repository** | https://github.com/rahimira2/cloud-civilization |
+| **Issues** | https://github.com/rahimira2/cloud-civilization/issues |
+| **Pull Requests** | https://github.com/rahimira2/cloud-civilization/pulls |
+| **Actions (CI)** | https://github.com/rahimira2/cloud-civilization/actions |
+| **PyPI** | https://pypi.org/project/cloud-civilization/ |
+| **Changelog** | [CHANGELOG.md](CHANGELOG.md) |
+| **Contributing** | [CONTRIBUTING.md](CONTRIBUTING.md) |
+
+---
+
+*Built with deterministic automation, human judgment, and a healthy dose of post-quantum paranoia.* 🔐
