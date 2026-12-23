@@ -5,11 +5,12 @@
 > یک خط لوله‌ی ترمیم خودکار و انسان‌محور برای مخازن گیت‌هاب
 
 [![CI](https://github.com/rahimira2/cloud-civilization/actions/workflows/ci.yml/badge.svg)](https://github.com/rahimira2/cloud-civilization/actions/workflows/ci.yml)
-[![PyPI version](https://img.shields.io/pypi/v/cloud-civilization.svg)](https://pypi.org/project/cloud-civilization/)
-[![Python versions](https://img.shields.io/pypi/pyversions/cloud-civilization.svg)](https://pypi.org/project/cloud-civilization/)
+[![Release](https://github.com/rahimira2/cloud-civilization/actions/workflows/release.yml/badge.svg)](https://github.com/rahimira2/cloud-civilization/actions/workflows/release.yml)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Code style: ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)](pyproject.toml)
+[![PyPI release](https://img.shields.io/badge/PyPI-pending%20first%20tag-lightgrey.svg)](.github/workflows/release.yml)
 
 ---
 
@@ -785,7 +786,8 @@ Work Orders may include source or test templates derived from upstream repositor
 | **Issues** | https://github.com/rahimira2/cloud-civilization/issues |
 | **Pull Requests** | https://github.com/rahimira2/cloud-civilization/pulls |
 | **Actions (CI)** | https://github.com/rahimira2/cloud-civilization/actions |
-| **PyPI** | https://pypi.org/project/cloud-civilization/ |
+| **Releases** | https://github.com/rahimira2/cloud-civilization/releases |
+| **PyPI** | Published on the first `v*` tag via [Trusted Publishing](.github/workflows/release.yml) |
 | **Changelog** | [CHANGELOG.md](CHANGELOG.md) |
 | **Contributing** | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
