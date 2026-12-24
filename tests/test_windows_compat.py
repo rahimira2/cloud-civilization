@@ -141,3 +141,13 @@ def test_lock_recovery_in_workspace_with_spaces_and_unicode(tmp_path):
     finally:
         handle.release()
     assert not path.exists()
+
+
+def test_relpath_fallback_stays_relative_across_drives(tmp_path, monkeypatch):
+    def fake_relpath(path, start):
+        raise ValueError("path is on mount 'D:', start on mount 'C:'")
+
+    monkeypatch.setattr(common.os.path, "relpath", fake_relpath)
+    result = common.relpath(Path("D:/a/cloud-civilization/workspace/target"), base=tmp_path)
+    assert result.startswith("./")
+    assert not Path(result).is_absolute()

@@ -57,6 +57,8 @@ Trust and reproducibility: every claim is checked, every approval is bound to an
 
 ### Fixed
 
+- Windows CI exposed that `relpath` returned drive-absolute paths when workspace and repo
+  root were on different drives; the fallback now stays relative (`./...`) for reports/logs.
 - README internal anchor for limitations and badge/cross-links; CLI handler map missing
   `workorder`; `doccheck` no longer flags `from civilization import ...` as a CLI command.
 

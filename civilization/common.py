@@ -177,7 +177,10 @@ def relpath(path, base=None) -> str:
         try:
             return Path(os.path.relpath(resolved, anchor)).as_posix()
         except ValueError:
-            return str(resolved)
+            # Windows cannot express a relative path across drives. Keep the
+            # value relative-looking (for reports/logs) instead of leaking a
+            # drive-absolute path; callers only use relpath for display.
+            return "./" + resolved.as_posix()
 
 
 def truncate(text: str, limit: int) -> str:
