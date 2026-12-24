@@ -6,8 +6,9 @@ import json
 import pytest
 from conftest import run_git
 
-from civilization import publisher
+from civilization import publisher, reviewer
 from civilization.common import Logger
+from civilization.workorder import workorder_digest
 
 
 def test_build_pr_body_explicit_and_generated():
@@ -72,8 +73,12 @@ def make_publish_setup(
         "files": [{"path": "src/app.py", "content": "def greet():\n    return 'hi'\n"}],
     }
     workorder.update(workorder_extra or {})
-    (workorders / "target" / "workorder.json").write_text(json.dumps(workorder), encoding="utf-8")
+    workorder_file = workorders / "target" / "workorder.json"
+    workorder_file.write_text(json.dumps(workorder), encoding="utf-8")
     monkeypatch.setattr(publisher, "WORKORDERS", workorders)
+
+    head_commit = run_git(target, "rev-parse", "HEAD").stdout.strip()
+    base_commit = run_git(target, "rev-parse", "main").stdout.strip()
 
     (workspace / "target-pipeline.json").write_text(
         json.dumps(
@@ -93,6 +98,11 @@ def make_publish_setup(
                 "verdict": verdict,
                 "blocking_count": 0,
                 "findings": [],
+                "branch": "civilization/test",
+                "base": "main",
+                "head_commit": head_commit,
+                "base_commit": base_commit,
+                "workorder_sha256": workorder_digest(workorder_file),
                 "stats": {"files_changed": 1, "lines_added": 1},
                 "test_result": {"command": "pytest", "ran": True, "exit_code": 0},
             }
@@ -172,6 +182,7 @@ def test_publish_dry_run_resolves_base_and_fork(tmp_path, make_repo, monkeypatch
     assert plan["base"] == "main"
     assert plan["branch"] == "civilization/test"
     assert plan["existing_pr"] is None
+    assert plan["reviewed_commit"] == run_git(workspace / "target", "rev-parse", "HEAD").stdout.strip()
     assert not (workspace / "target-publish-report.json").exists()
 
 
@@ -304,9 +315,11 @@ def advance_origin_base(tmp_path):
     run_git(advance, "push", "origin", "main")
 
 
-def test_publish_refuses_or_rebases_when_base_advanced(tmp_path, make_repo, monkeypatch):
+def test_publish_base_advance_requires_rebase_then_fresh_review(tmp_path, make_repo, monkeypatch):
     workspace = make_publish_setup(tmp_path, make_repo, monkeypatch)
     target = workspace / "target"
+    workorder_path = tmp_path / "workorders" / "target" / "workorder.json"
+    old_head = run_git(target, "rev-parse", "HEAD").stdout.strip()
     advance_origin_base(tmp_path)
     real_run = publisher._run
 
@@ -332,6 +345,57 @@ def test_publish_refuses_or_rebases_when_base_advanced(tmp_path, make_repo, monk
         assert "advanced" in str(excinfo.value)
         assert "--auto-rebase" in str(excinfo.value)
 
+        # Dry run with --auto-rebase must not rewrite the reviewed commit.
+        with pytest.raises(publisher.PublisherError) as excinfo:
+            publisher.publish(
+                "target",
+                approved=True,
+                dry_run=True,
+                auto_rebase=True,
+                workspace=workspace,
+                logger=Logger(prefix="PUBLISHER", stream=io.StringIO()),
+            )
+        assert "dry run" in str(excinfo.value)
+        assert run_git(target, "rev-parse", "HEAD").stdout.strip() == old_head
+
+        # A real --auto-rebase rewrites history, so the old approval is stale.
+        with pytest.raises(publisher.PublisherError) as excinfo:
+            publisher.publish(
+                "target",
+                approved=True,
+                auto_rebase=True,
+                workspace=workspace,
+                logger=Logger(prefix="PUBLISHER", stream=io.StringIO()),
+            )
+        assert "rebased" in str(excinfo.value)
+        assert "stale" in str(excinfo.value)
+        new_head = run_git(target, "rev-parse", "HEAD").stdout.strip()
+        assert new_head != old_head
+        assert run_git(target, "merge-base", "--is-ancestor", "origin/main", "HEAD", check=False).returncode == 0
+
+        # The old review report is bound to the pre-rebase commit and rejected.
+        with pytest.raises(publisher.PublisherError) as excinfo:
+            publisher.publish(
+                "target",
+                approved=True,
+                dry_run=True,
+                workspace=workspace,
+                logger=Logger(prefix="PUBLISHER", stream=io.StringIO()),
+            )
+        assert "does not match current HEAD" in str(excinfo.value)
+
+        # Re-running the Reviewer produces a report bound to the new revision.
+        review_code, review_report = reviewer.review(
+            "target",
+            base="main",
+            workorder=str(workorder_path),
+            workspace=workspace,
+            logger=Logger(prefix="REVIEWER", stream=io.StringIO()),
+        )
+        assert review_code == 0
+        assert review_report["verdict"] == "APPROVE"
+        assert review_report["head_commit"] == new_head
+
         code, plan = publisher.publish(
             "target",
             approved=True,
@@ -344,8 +408,58 @@ def test_publish_refuses_or_rebases_when_base_advanced(tmp_path, make_repo, monk
         monkeypatch.setattr(publisher, "_run", real_run)
 
     assert code == 0
-    assert plan["rebased"] is True
-    assert run_git(target, "merge-base", "--is-ancestor", "origin/main", "HEAD", check=False).returncode == 0
+    assert plan["rebased"] is False
+    assert plan["reviewed_commit"] == new_head
+    assert plan["workorder_sha256"] == workorder_digest(workorder_path)
+
+
+def test_publish_requires_review_bound_to_commit_and_workorder(tmp_path, make_repo, monkeypatch):
+    workspace = make_publish_setup(tmp_path, make_repo, monkeypatch)
+    review_path = workspace / "target-review-report.json"
+    review = json.loads(review_path.read_text(encoding="utf-8"))
+    del review["head_commit"]
+    review_path.write_text(json.dumps(review), encoding="utf-8")
+    with pytest.raises(publisher.PublisherError) as excinfo:
+        publisher.publish(
+            "target",
+            approved=True,
+            workspace=workspace,
+            logger=Logger(prefix="PUBLISHER", stream=io.StringIO()),
+        )
+    assert "not bound" in str(excinfo.value)
+
+
+def test_publish_rejects_code_changed_after_review(tmp_path, make_repo, monkeypatch):
+    workspace = make_publish_setup(tmp_path, make_repo, monkeypatch)
+    target = workspace / "target"
+    (target / "src" / "app.py").write_text("def greet():\n    return 'changed'\n", encoding="utf-8")
+    run_git(target, "add", "src/app.py")
+    run_git(target, "commit", "-m", "Change after review")
+    with pytest.raises(publisher.PublisherError) as excinfo:
+        publisher.publish(
+            "target",
+            approved=True,
+            workspace=workspace,
+            logger=Logger(prefix="PUBLISHER", stream=io.StringIO()),
+        )
+    assert "does not match current HEAD" in str(excinfo.value)
+    assert "code changed since review" in str(excinfo.value)
+
+
+def test_publish_rejects_workorder_changed_after_review(tmp_path, make_repo, monkeypatch):
+    workspace = make_publish_setup(tmp_path, make_repo, monkeypatch)
+    workorder_path = tmp_path / "workorders" / "target" / "workorder.json"
+    workorder = json.loads(workorder_path.read_text(encoding="utf-8"))
+    workorder["pr_title"] = "Changed after review"
+    workorder_path.write_text(json.dumps(workorder), encoding="utf-8")
+    with pytest.raises(publisher.PublisherError) as excinfo:
+        publisher.publish(
+            "target",
+            approved=True,
+            workspace=workspace,
+            logger=Logger(prefix="PUBLISHER", stream=io.StringIO()),
+        )
+    assert "Work Order changed since the review" in str(excinfo.value)
 
 
 def test_publish_creates_draft_pr_with_labels_and_reviewers(tmp_path, make_repo, monkeypatch):
@@ -404,6 +518,13 @@ def test_publish_creates_draft_pr_with_labels_and_reviewers(tmp_path, make_repo,
     assert report["labels"] == ["bug", "automated"]
     assert report["reviewers"] == ["maintainer"]
     assert report["force_with_lease"] is True
+    head = run_git(workspace / "target", "rev-parse", "HEAD").stdout.strip()
+    assert report["reviewed_commit"] == head
+    assert report["approval"]["approved"] is True
+    assert report["approval"]["commit"] == head
+    assert report["approval"]["workorder_sha256"] == workorder_digest(
+        tmp_path / "workorders" / "target" / "workorder.json"
+    )
 
     command = created["command"]
     assert "--draft" in command

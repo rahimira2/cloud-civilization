@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,95 @@ DEFAULT_WORKSPACE = ROOT / "workspace"
 
 class CivilizationError(Exception):
     """Base exception for expected, user-facing errors."""
+
+    def __init__(self, message: str, hint: str | None = None):
+        super().__init__(message)
+        self.hint = hint
+
+
+def new_run_id() -> str:
+    """Return a short, unique, sortable identifier for one CLI run."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return f"{stamp}-{uuid.uuid4().hex[:8]}"
+
+
+_HINT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"run analyze first|blueprint", re.IGNORECASE),
+        "Run 'civilization analyze <repo_url>' to create the blueprint, then retry.",
+    ),
+    (
+        re.compile(r"not a git repository", re.IGNORECASE),
+        "Clone the target into the workspace first, or check --workspace.",
+    ),
+    (
+        re.compile(r"requires explicit human approval|--approved", re.IGNORECASE),
+        "Review the branch and report, then re-run publish with --approved.",
+    ),
+    (
+        re.compile(r"reviewed commit .* does not match|code changed since review", re.IGNORECASE),
+        "Run 'civilization review <repo>' on the current commit, then publish again.",
+    ),
+    (
+        re.compile(r"Work Order changed since", re.IGNORECASE),
+        "Restore the reviewed Work Order or re-run review, then publish again.",
+    ),
+    (
+        re.compile(r"has no commits ahead|not found", re.IGNORECASE),
+        "Check the branch/base names and make sure the Builder committed on the target branch.",
+    ),
+    (
+        re.compile(r"No pipeline state|no previous pipeline state", re.IGNORECASE),
+        "Run 'civilization orchestrate <repo>' instead of resume, or check the repo name.",
+    ),
+    (
+        re.compile(r"No memory record", re.IGNORECASE),
+        "Run 'civilization memory sync <repo>' after a pipeline run, or check the target name.",
+    ),
+    (
+        re.compile(r"no published PR recorded", re.IGNORECASE),
+        "Publish the reviewed branch with 'civilization publish <repo> --approved' first.",
+    ),
+    (
+        re.compile(r"workorder.*(invalid|missing)|no such file", re.IGNORECASE),
+        "Run 'civilization workorder lint <path>' and fix the reported fields.",
+    ),
+)
+
+
+def suggest_next_action(exc: BaseException) -> str | None:
+    """Return a short next-step hint for a user-facing error, if known."""
+    hint = getattr(exc, "hint", None)
+    if hint:
+        return hint
+    text = str(exc)
+    for pattern, action in _HINT_RULES:
+        if pattern.search(text):
+            return action
+    return None
+
+
+def error_payload(
+    exc: BaseException,
+    *,
+    command: str | None = None,
+    run_id: str | None = None,
+) -> dict[str, Any]:
+    """Build the stable JSON shape emitted for CLI failures."""
+    hint = suggest_next_action(exc)
+    payload: dict[str, Any] = {
+        "status": "error",
+        "ok": False,
+        "error": str(exc),
+        "error_type": type(exc).__name__,
+        "hint": hint,
+        "next_action": hint,
+    }
+    if command:
+        payload["command"] = command
+    if run_id:
+        payload["run_id"] = run_id
+    return payload
 
 
 def now() -> str:
@@ -232,20 +322,33 @@ def parse_github_repo(url: str | None) -> str | None:
 class Logger:
     """Small human/JSON logger; JSON logs go to stderr so stdout stays machine-readable."""
 
-    def __init__(self, prefix: str = "", json_mode: bool = False, verbose: bool = False, stream=None):
+    def __init__(
+        self,
+        prefix: str = "",
+        json_mode: bool = False,
+        verbose: bool = False,
+        stream=None,
+        log_format: str | None = None,
+        run_id: str | None = None,
+    ):
         self.prefix = prefix
         self.json_mode = json_mode
         self.verbose = verbose
-        self.stream = stream or (sys.stderr if json_mode else sys.stdout)
+        self.log_format = log_format or os.environ.get("CLOUD_CIVILIZATION_LOG_FORMAT", "text")
+        self.run_id = run_id or new_run_id()
+        structured = self.json_mode or self.log_format == "json"
+        self.stream = stream or (sys.stderr if structured else sys.stdout)
 
     def _emit(self, level: str, message: str, **fields: Any) -> None:
         if level == "debug" and not self.verbose:
             return
-        if self.json_mode:
+        if self.json_mode or self.log_format == "json":
             payload = {
+                "timestamp": now(),
                 "level": level,
                 "component": self.prefix or "civilization",
                 "message": message,
+                "run_id": self.run_id,
             }
             payload.update(fields)
             self.stream.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")

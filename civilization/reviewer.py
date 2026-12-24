@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import memory
 from .common import (
+    ROOT,
     CivilizationError,
     Logger,
     hooks_disabled_args,
@@ -26,7 +27,7 @@ from .sandbox import (
     sanitize_env,
     validate_commands,
 )
-from .workorder import safe_target
+from .workorder import WorkOrderError, safe_target, workorder_digest
 
 SECRET_PATTERNS = [
     ("critical", "private key material", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")),
@@ -144,6 +145,7 @@ def review(
     container_sandbox: bool = False,
     container_image: str | None = None,
     container_engine: str | None = None,
+    workorder: str | None = None,
     workspace=None,
     logger: Logger | None = None,
 ) -> tuple[int, dict]:
@@ -168,6 +170,26 @@ def review(
     base_ref = git(repo_dir, "rev-parse", "--verify", resolved_base)
     if base_ref["exit_code"] != 0:
         raise ReviewerError(f"base branch '{resolved_base}' not found")
+    base_commit = base_ref["stdout"].strip()
+
+    head_ref = git(repo_dir, "rev-parse", "--verify", "HEAD")
+    if head_ref["exit_code"] != 0:
+        raise ReviewerError(f"could not resolve HEAD: {head_ref['stderr'].strip()}")
+    head_commit = head_ref["stdout"].strip()
+
+    workorder_ref = (
+        Path(workorder).expanduser()
+        if workorder
+        else ROOT / "workorders" / repo_name / "workorder.json"
+    )
+    workorder_sha256 = None
+    if workorder_ref.exists():
+        try:
+            workorder_sha256 = workorder_digest(workorder_ref)
+        except WorkOrderError as exc:
+            raise ReviewerError(
+                f"could not compute Work Order digest for approval binding: {exc}"
+            ) from exc
 
     diff_result = git(repo_dir, "diff", "--no-ext-diff", "--unified=0", f"{resolved_base}..HEAD")
     if diff_result["exit_code"] != 0:
@@ -378,6 +400,9 @@ def review(
         "target_repo": repo_name,
         "branch": branch,
         "base": resolved_base,
+        "head_commit": head_commit,
+        "base_commit": base_commit,
+        "workorder_sha256": workorder_sha256,
         "reviewed_at": now(),
         "changed_files": [{"status": status, "path": path} for status, path in changed_files],
         "stats": {"files_changed": len(changed_files), "lines_added": total_added},

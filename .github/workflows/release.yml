@@ -8,9 +8,38 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  verify:
+    name: Verify tagged commit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies only
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest ruff
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Documentation checks
+        run: python -m civilization doccheck
+
+      - name: Test
+        run: pytest -q
+
   build:
-    name: Build distributions
+    name: Build and smoke-test distributions
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,20 +63,65 @@ jobs:
           version = match.group(1)
           if tag != f"v{version}":
               raise SystemExit(f"tag {tag!r} does not match version {version!r} (expected v{version})")
+          init = Path("civilization/__init__.py").read_text(encoding="utf-8")
+          init_match = re.search(r'^__version__\s*=\s*"([^"]+)"', init, re.MULTILINE)
+          if not init_match or init_match.group(1) != version:
+              raise SystemExit("civilization/__init__.py version does not match pyproject.toml")
           print(f"tag {tag} matches package version {version}")
           PY
 
       - name: Install build tooling
         run: |
-          python -m pip install --upgrade pip build
+          python -m pip install --upgrade pip build twine
 
       - name: Build sdist and wheel
         run: python -m build
 
       - name: Check distributions
+        run: python -m twine check dist/*
+
+      - name: Install wheel in clean virtualenv and smoke-test
         run: |
-          python -m pip install --upgrade twine
-          python -m twine check dist/*
+          python -m venv "$RUNNER_TEMP/venv-wheel"
+          "$RUNNER_TEMP/venv-wheel/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/venv-wheel/bin/python" -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/venv-wheel/bin/python" - <<'PY'
+          import importlib.metadata
+          import os
+          import civilization
+
+          expected = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          installed = importlib.metadata.version("cloud-civilization")
+          print("version:", civilization.__version__, "metadata:", installed)
+          print("loaded from:", civilization.__file__)
+          assert civilization.__version__ == expected, (civilization.__version__, expected)
+          assert installed == expected, (installed, expected)
+          assert "venv-wheel" in civilization.__file__, civilization.__file__
+          PY
+          "$RUNNER_TEMP/venv-wheel/bin/civilization" --help > /dev/null
+          "$RUNNER_TEMP/venv-wheel/bin/python" -m civilization --help > /dev/null
+
+      - name: Install sdist in clean virtualenv and smoke-test
+        run: |
+          python -m venv "$RUNNER_TEMP/venv-sdist"
+          "$RUNNER_TEMP/venv-sdist/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/venv-sdist/bin/python" -m pip install dist/*.tar.gz
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/venv-sdist/bin/python" - <<'PY'
+          import importlib.metadata
+          import os
+          import civilization
+
+          expected = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          installed = importlib.metadata.version("cloud-civilization")
+          print("version:", civilization.__version__, "metadata:", installed)
+          print("loaded from:", civilization.__file__)
+          assert civilization.__version__ == expected, (civilization.__version__, expected)
+          assert installed == expected, (installed, expected)
+          assert "venv-sdist" in civilization.__file__, civilization.__file__
+          PY
+          "$RUNNER_TEMP/venv-sdist/bin/civilization" --help > /dev/null
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -59,6 +133,10 @@ jobs:
     name: Publish to PyPI (trusted publishing)
     needs: build
     runs-on: ubuntu-latest
+    # Publishing only happens for tags pushed through this workflow, and the
+    # PyPI Trusted Publisher must be configured for this repository/workflow
+    # with environment "pypi". Enable required reviewers on the GitHub "pypi"
+    # environment if a manual approval gate is desired.
     environment:
       name: pypi
       url: https://pypi.org/project/cloud-civilization/
@@ -97,7 +175,10 @@ jobs:
 
   github-release:
     name: Create GitHub release
-    needs: [publish-pypi, attest]
+    # Independent of PyPI so GitHub release artifacts are available even if
+    # PyPI publishing is not yet configured; the workflow still reports the
+    # failed publish-pypi job.
+    needs: [build, attest]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -110,11 +191,15 @@ jobs:
           name: dist
           path: dist/
 
-      - name: Create release with artifacts
+      - name: Create or update GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "Cloud Civilization $GITHUB_REF_NAME" \
-            --generate-notes
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Cloud Civilization $GITHUB_REF_NAME" \
+              --generate-notes
+          fi

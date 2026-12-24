@@ -30,10 +30,14 @@ Before opening a Pull Request, run:
 ```bash
 ruff check .
 pytest -q
+python -m civilization doccheck
 ```
 
-CI runs the same checks on Python 3.10 and 3.12 with **only** `pytest` and `ruff` installed
-(no `pqcrypto`, `cryptography` or `oqs`). Your change must pass in that minimal environment.
+CI runs the same checks on Python 3.10 and 3.12 across Linux and Windows with **only** `pytest`
+and `ruff` installed (no `pqcrypto`, `cryptography` or `oqs`). Your change must pass in that
+minimal environment. `doccheck` verifies internal Markdown links, version consistency between
+`pyproject.toml` and `civilization/__init__.py`, and that every top-level CLI command is
+documented.
 
 To simulate a dependency-free environment locally:
 

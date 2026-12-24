@@ -33,7 +33,7 @@ def test_doctor_all_ok(tmp_path):
     )
     assert code == 0
     assert report["status"] == "ok"
-    assert report["version"] == "0.7.0"
+    assert report["version"] == "0.8.0"
     checks = {check["name"]: check for check in report["checks"]}
     assert checks["python"]["status"] == "ok"
     assert checks["git"]["status"] == "ok"

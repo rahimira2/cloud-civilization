@@ -196,6 +196,7 @@ def _orchestrate_locked(
         "base": base,
         "status": PipelineStatus.RUNNING.value,
         "started_at": now(),
+        "run_id": getattr(logger, "run_id", None),
         "stages": [],
     }
     if resume:
@@ -427,6 +428,8 @@ def _orchestrate_locked(
             repo_name,
             "--base",
             resolved_base,
+            "--workorder",
+            str(workorder_path),
             "--test-timeout",
             str(order.get("command_timeout", 600)),
         ]

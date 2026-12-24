@@ -7,15 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-24
+
+Trust and reproducibility: every claim is checked, every approval is bound to an exact revision.
+
 ### Added
 
-- Documentation: `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/UPGRADE.md`.
-- Release automation (`.github/workflows/release.yml`) using PyPI Trusted Publishing (OIDC)
-  with source/provenance attestations, triggered by `v*` tags.
+- **Documentation checks** (`civilization/doccheck.py`, `civilization doccheck [root] [--json]`):
+  internal Markdown links/fragments/anchors (code fences skipped, vendored `workorders/`
+  skipped), `pyproject.toml` vs `civilization.__version__` consistency, and top-level CLI
+  documentation coverage. Wired into CI.
+- **Work Order linting** (`civilization workorder lint <path> [--json] [--no-check-sources]`):
+  validates structure, paths, template sources, and reports JSON `{workorder, ok, valid,
+  errors, warnings, schema, error_count, warning_count, repo_name, branch}` without cloning,
+  executing, or mutating anything.
+- **Release verification** (`.github/workflows/release.yml`): tag-triggered `verify`
+  (pytest, ruff, doccheck), `build` (tag/version equality, sdist + wheel, `twine check`,
+  clean-venv wheel and sdist install smoke tests), PyPI Trusted Publishing (`pypi`
+  environment, OIDC), build provenance attestation, and GitHub release creation that does not
+  depend on PyPI being configured.
+- **Windows CI**: matrix now runs Ubuntu and Windows on Python 3.10 and 3.12 with only
+  `pytest`/`ruff`; added `tests/test_windows_compat.py` (Unicode/spaced paths, BOM JSON,
+  shell quoting, command timeout rollback, stale/dead-PID lock recovery).
+- **Commit-bound approval**: Reviewer reports record `head_commit`, `base_commit`, and
+  `workorder_sha256` (canonical Work Order + `from` templates digest). Publisher refuses to
+  publish if the review is unbound or if `HEAD`, the base commit, or the Work Order changed
+  since review; `--auto-rebase` rewrites `HEAD`, aborts publication with a stale-approval
+  error, and requires a fresh review before publishing. The approval is re-checked immediately
+  before push. Publish reports include `reviewed_commit`, `reviewed_base_commit`,
+  `workorder_sha256`, `approval`, and the publish stage records the commit.
+- **Safe local demo** (`civilization demo [--workspace <dir>] [--json]`): creates a synthetic
+  repository in the workspace, applies a Work Order with the real Builder, runs the real
+  Reviewer, and writes HTML report + dashboard; never configures a remote or pushes. Refuses
+  to overwrite non-demo directories; re-runs cleanly on demo-generated ones.
+- **Configuration and structured errors** (`.civilization.toml`, `civilization config show
+  [--config <path>] [--json]`): strict key/type validation, secret keys and token-like values
+  rejected at load and masked in output; unique per-run `run_id`; structured JSON logs with
+  timestamps (`--log-format json` / `CLOUD_CIVILIZATION_LOG_FORMAT=json`); error payloads now
+  include `error_type`, `hint`, `next_action`, `command`, and `run_id`. Pipeline state records
+  `run_id`.
+
+### Changed
+
+- `review` accepts `--workorder` (and the Orchestrator passes it) to bind approval to a
+  specific Work Order file.
+- Publish success reports set `"rebased": false` (any rebase that rewrites history requires
+  re-review first; no unreviewed revision is ever pushed).
+- Version bumped to `0.8.0`.
 
 ### Fixed
 
-- README badges and cross-links now point at real files and workflows.
+- README internal anchor for limitations and badge/cross-links; CLI handler map missing
+  `workorder`; `doccheck` no longer flags `from civilization import ...` as a CLI command.
 
 ## [0.7.0] - 2026-12-22
 
@@ -150,6 +193,7 @@ Initial prototype release.
   memory ledger.
 
 [Unreleased]: https://github.com/rahimira2/cloud-civilization/compare/ce8e51a...HEAD
+[0.8.0]: https://github.com/rahimira2/cloud-civilization/compare/6b5c7b9...HEAD
 [0.7.0]: https://github.com/rahimira2/cloud-civilization/compare/13849ff...ce8e51a
 [0.6.0]: https://github.com/rahimira2/cloud-civilization/compare/a36c440...13849ff
 [0.5.0]: https://github.com/rahimira2/cloud-civilization/compare/265c754...a36c440

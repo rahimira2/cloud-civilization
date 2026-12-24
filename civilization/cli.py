@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
+from pathlib import Path
 
 from . import (
     architect,
     builder,
     cleanup,
+    config,
+    demo,
     doctor,
     drafter,
     loop,
@@ -24,7 +28,15 @@ from . import (
     status,
 )
 from . import focus as focus_module
-from .common import CivilizationError, Logger, emit_json, write_json
+from .common import (
+    CivilizationError,
+    Logger,
+    emit_json,
+    error_payload,
+    new_run_id,
+    suggest_next_action,
+    write_json,
+)
 from .pqcrypto import SCHEME_INFO, PQCryptoError
 
 PQC_BACKENDS = ("auto", "native", "reference", "pqcrypto", "oqs")
@@ -35,6 +47,7 @@ def _add_common_flags(parser: argparse.ArgumentParser, suppress: bool = False) -
     workspace_default = argparse.SUPPRESS if suppress else None
     json_default = argparse.SUPPRESS if suppress else False
     verbose_default = argparse.SUPPRESS if suppress else False
+    log_format_default = argparse.SUPPRESS if suppress else None
     parser.add_argument(
         "--workspace",
         default=workspace_default,
@@ -51,6 +64,12 @@ def _add_common_flags(parser: argparse.ArgumentParser, suppress: bool = False) -
         action="store_true",
         default=verbose_default,
         help="Enable verbose logging",
+    )
+    parser.add_argument(
+        "--log-format",
+        choices=("text", "json"),
+        default=log_format_default,
+        help="Log line format: text or json (env: CLOUD_CIVILIZATION_LOG_FORMAT; config: log_format)",
     )
 
 
@@ -120,6 +139,10 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_flags(p, suppress=True)
     p.add_argument("repo_name", help="Workspace directory name of the target repository")
     p.add_argument("--base", default="auto", help="Base branch to diff against (default: auto-detect)")
+    p.add_argument(
+        "--workorder",
+        help="Work Order JSON to bind the review to (default: workorders/<repo>/workorder.json)",
+    )
     p.add_argument(
         "--test-command",
         action="append",
@@ -517,6 +540,47 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also write the workspace dashboard.html",
     )
 
+    p = sub.add_parser("workorder", help="Lint and validate a Work Order without executing it")
+    _add_common_flags(p, suppress=True)
+    wo_sub = p.add_subparsers(
+        dest="workorder_command", required=True, help="Work Order inspection command"
+    )
+    wo_lint = wo_sub.add_parser("lint", help="Validate a Work Order structure and paths")
+    _add_common_flags(wo_lint, suppress=True)
+    wo_lint.add_argument("workorder", help="Path to a Work Order JSON file")
+    wo_lint.add_argument(
+        "--no-check-sources",
+        action="store_true",
+        help="Skip checking that 'from' template sources exist on disk",
+    )
+
+    p = sub.add_parser(
+        "doccheck", help="Check documentation links, version consistency, and CLI coverage"
+    )
+    _add_common_flags(p, suppress=True)
+    p.add_argument(
+        "root",
+        nargs="?",
+        default=".",
+        help="Repository root to check (default: current directory)",
+    )
+
+    p = sub.add_parser(
+        "demo", help="Run a safe local end-to-end demo on a synthetic repository (no push)"
+    )
+    _add_common_flags(p, suppress=True)
+
+    p = sub.add_parser("config", help="Inspect effective configuration and secret policy")
+    _add_common_flags(p, suppress=True)
+    config_sub = p.add_subparsers(dest="config_command", required=True)
+    cfg_show = config_sub.add_parser("show", help="Show effective configuration (secrets masked)")
+    _add_common_flags(cfg_show, suppress=True)
+    cfg_show.add_argument(
+        "--config",
+        dest="config_path",
+        help=f"Path to a TOML config file (default: {config.CONFIG_FILENAME})",
+    )
+
     return parser
 
 
@@ -584,6 +648,7 @@ def _cmd_review(args, logger: Logger) -> int:
         container_sandbox=args.container_sandbox,
         container_image=args.container_image,
         container_engine=args.container_engine,
+        workorder=getattr(args, "workorder", None),
         workspace=args.workspace,
         logger=logger,
     )
@@ -1073,6 +1138,102 @@ def _cmd_status(args, logger: Logger) -> int:
     return code
 
 
+def _cmd_workorder(args, logger: Logger) -> int:
+    from . import workorder as workorder_module
+
+    if getattr(args, "workorder_command", None) != "lint":
+        logger.error("unknown workorder subcommand")
+        return 1
+
+    result = workorder_module.lint_work_order(
+        args.workorder, check_sources=not getattr(args, "no_check_sources", False)
+    )
+    if args.json:
+        emit_json({k: v for k, v in result.items() if k != "message"})
+    elif result.get("errors"):
+        logger.error(f"Work Order lint failed ({len(result['errors'])} error(s)):")
+        for error in result["errors"]:
+            logger.error(f"  - {error}")
+        for warning in result.get("warnings", []):
+            logger.info(f"  ! {warning}")
+    else:
+        logger.info(f"Work Order is valid: {result['workorder']}")
+        for warning in result.get("warnings", []):
+            logger.info(f"  ! {warning}")
+    return 0 if result.get("ok") else 1
+
+
+def _cmd_doccheck(args, logger: Logger) -> int:
+    from . import doccheck
+
+    root = Path(args.root)
+    problems = doccheck.run_doc_checks(root)
+    if args.json:
+        emit_json(
+            {
+                "status": "ok" if not problems else "failed",
+                "root": str(root),
+                "ok": not problems,
+                "problem_count": len(problems),
+                "problems": problems,
+            }
+        )
+    elif problems:
+        logger.error(f"doccheck failed with {len(problems)} problem(s):")
+        for problem in problems:
+            logger.error(f"  - {problem}")
+    else:
+        logger.info(f"doccheck: OK ({root})")
+    return 0 if not problems else 1
+
+
+def _cmd_demo(args, logger: Logger) -> int:
+    code, summary = demo.run_demo(workspace=args.workspace, logger=logger)
+    if args.json:
+        emit_json(summary)
+    else:
+        logger.info(
+            f"Demo summary: build={summary['build_status']} "
+            f"review={summary['review_verdict']} commit={summary['commit']}"
+        )
+        logger.info(f"Open the HTML report: {summary['html_report']}")
+    return code
+
+
+def _cmd_config(args, logger: Logger) -> int:
+    config_path = getattr(args, "config_path", None)
+    data = config.load_config(path=config_path)
+    payload = {
+        "status": "ok",
+        "command": "config show",
+        "path": data["path"],
+        "found": data["found"],
+        "config": config.redact(data["effective"]),
+        "values": config.redact(data["values"]),
+        "defaults": data["defaults"],
+        "secret_policy": (
+            "Secrets are rejected in .civilization.toml and masked in output; "
+            "use environment variables or key files."
+        ),
+        "next_steps": [
+            f"Create {config.CONFIG_FILENAME} in the project root to override defaults.",
+            "Run 'civilization doctor' to verify tools and authentication.",
+        ],
+    }
+    if args.json:
+        emit_json(payload)
+    else:
+        state = "loaded" if data["found"] else "not found (defaults active)"
+        logger.info(f"Config {state}: {data['path']}")
+        for section, value in payload["config"].items():
+            if isinstance(value, dict):
+                rendered = ", ".join(f"{k}={v}" for k, v in value.items())
+                logger.info(f"  {section}: {rendered}")
+            else:
+                logger.info(f"  {section}: {value}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1094,9 +1255,20 @@ def main(argv: list[str] | None = None) -> int:
         "memory": "MEMORY",
         "doctor": "DOCTOR",
         "status": "STATUS",
+        "workorder": "WORKORDER",
+        "doccheck": "DOCCHECK",
+        "demo": "DEMO",
+        "config": "CONFIG",
         "pqc": "PQC",
     }.get(args.command, "CIVILIZATION")
-    logger = Logger(prefix=prefix, json_mode=args.json, verbose=args.verbose)
+    run_id = new_run_id()
+    logger = Logger(
+        prefix=prefix,
+        json_mode=args.json,
+        verbose=args.verbose,
+        log_format=getattr(args, "log_format", None),
+        run_id=run_id,
+    )
 
     handlers = {
         "scout": _cmd_scout,
@@ -1116,12 +1288,25 @@ def main(argv: list[str] | None = None) -> int:
         "memory": _cmd_memory,
         "doctor": _cmd_doctor,
         "status": _cmd_status,
+        "workorder": _cmd_workorder,
+        "doccheck": _cmd_doccheck,
+        "demo": _cmd_demo,
+        "config": _cmd_config,
         "pqc": _cmd_pqc,
     }
     try:
+        config_data = config.load_config(path=getattr(args, "config_path", None))
+        config.apply_cli_defaults(args, config_data)
+        if getattr(args, "log_format", None):
+            logger.log_format = args.log_format
+            if args.log_format == "json" and not args.json and logger.stream is sys.stdout:
+                logger.stream = sys.stderr
         return handlers[args.command](args, logger)
     except (CivilizationError, OSError, PQCryptoError) as exc:
-        logger.error(str(exc))
+        hint = suggest_next_action(exc)
+        logger.error(str(exc), hint=hint, next_action=hint)
+        if hint and not args.json:
+            logger.info(f"Next step: {hint}")
         if args.json:
-            emit_json({"status": "error", "error": str(exc)})
+            emit_json(error_payload(exc, command=args.command, run_id=run_id))
         return 1

@@ -50,11 +50,12 @@ flowchart LR
 
 ---
 
-## 📦 Current Release: **v0.7.0**
+## 📦 Current Release: **v0.8.0**
 
 | Version | Codename | Focus |
 | :--- | :--- | :--- |
-| **v0.7.0** | **PQC Operations** | Native backends (`pqcrypto`/PQClean, `oqs`/liboqs) with reference fallback; file-based keygen, addresses, signatures, authenticated KEM envelopes; ML-DSA-signed Work Orders enforced by Builder/Publisher via trust anchor |
+| **v0.8.0** | **Trust & Reproducibility** | Docs checks, Work Order linting, release/package install verification, Windows CI, commit/Work-Order-bound review approval, safe local demo, `.civilization.toml` config + structured errors |
+| v0.7.0 | PQC Operations | Native backends (`pqcrypto`/PQClean, `oqs`/liboqs) with reference fallback; file-based keygen, addresses, signatures, authenticated KEM envelopes; ML-DSA-signed Work Orders enforced by Builder/Publisher via trust anchor |
 | v0.6.0 | PQC Foundation | Quantum-vulnerability scanner, migration planner, scaffold generator (`pqc scan\|plan\|draft\|fix`), reference toolkit |
 | v0.5.0 | Focus Mode | Single-project focus, workspace locks, resume/cleanup |
 | v0.4.0 | Draft Assistant | Draft skeleton + context pack, deeper review, Docker/Podman sandbox, categorized lessons, PR feedback, HTML reports, webhook/Telegram |
@@ -114,6 +115,17 @@ python -m civilization doctor
 
 ```bash
 python -m civilization --help
+```
+
+### Safe Local Demo (No GitHub, No Push)
+
+```bash
+# Creates a synthetic repo in a throwaway workspace, applies a Work Order,
+# runs tests + Reviewer, and writes HTML reports. Never configures a remote.
+python -m civilization demo --workspace /tmp/civilization-demo
+python -m civilization demo --workspace /tmp/civilization-demo --json
+
+# Re-running in the same workspace is allowed only for demo-generated directories.
 ```
 
 ---
@@ -177,6 +189,9 @@ python -m civilization pqc plan <path> [--output plan.json] [--json]
 
 ### 4️⃣ Builder — Validate & Execute
 ```bash
+# Validate structure and template paths without cloning or executing anything
+python -m civilization workorder lint workorders/<short-name>/workorder.json [--json]
+
 # Dry-run first (no mutations)
 python -m civilization build workorders/<short-name>/workorder.json --dry-run
 
@@ -202,6 +217,7 @@ python -m civilization orchestrate --repo-name <short-name> --base auto --sandbo
 
 # Resume from last good stage (retry is an alias)
 python -m civilization resume <short-name>
+python -m civilization retry <short-name>
 python -m civilization orchestrate --repo-name <short-name> --resume
 ```
 
@@ -233,6 +249,8 @@ python -m civilization status --watch --interval 5 --dashboard  # Live dashboard
 python -m civilization report <short-name>              # <short-name>-report.html + dashboard.html
 python -m civilization cleanup <short-name>             # Remove .sandbox/, stale locks, *.tmp
 python -m civilization cleanup                          # Clean entire workspace
+python -m civilization doccheck [--json]                # Docs links, version sync, CLI doc coverage
+python -m civilization config show [--json]             # Effective .civilization.toml config (secrets masked)
 ```
 
 ### 9️⃣ Autonomous Sweep
@@ -268,10 +286,40 @@ python -m civilization memory search "token" --category security --language pyth
 | `CLOUD_CIVILIZATION_WORKSPACE` | Environment variable for workspace |
 | `--json` | Machine-readable JSON output |
 | `--verbose` | Debug logging |
+| `--log-format text\|json` | Structured log lines with timestamp + `run_id` (also `CLOUD_CIVILIZATION_LOG_FORMAT`) |
 | `CLOUD_CIVILIZATION_MEMORY_DIR` | Override memory ledger location |
 
 Artifacts are written under `workspace/` (blueprints, clones, patches, reports, pipeline state).
 Collective memory lives under `memory/`.
+
+### Configuration (`.civilization.toml`)
+
+Optional project-root config (auto-detected from the current directory or project root):
+
+```toml
+workspace = "workspace"
+base = "main"
+command_timeout = 600
+test_timeout = 600
+log_format = "text"
+
+[publish]
+auto_rebase = false
+draft = false
+labels = ["automated"]
+
+[review]
+sandbox = true
+container_engine = "auto"
+```
+
+- `python -m civilization config show [--json]` prints the effective configuration.
+- Secrets (`token`, `secret`, `password`, `private_key`, token-like values, PEM keys) are
+  **rejected** in config files and masked in output. Use environment variables or key files.
+- Invalid keys, wrong types, and invalid values fail with a clear structured error and a hint.
+- With `--json`, failures return `{"status":"error","ok":false,"error":...,"error_type":...,
+  "hint":...,"next_action":...,"command":...,"run_id":...}`. Log JSON lines include
+  `timestamp`, `level`, `component`, `message`, and `run_id`.
 
 ---
 
@@ -654,10 +702,10 @@ All Builder, Reviewer, Publisher Git invocations pass a private empty `core.hook
 1. `--approved` passed
 2. If trust anchor configured (`--workorder-pubkey` or `CLOUD_CIVILIZATION_WORKORDER_PUBKEY`): Work Order has valid ML-DSA signature from that key over current Work Order + `from` templates; otherwise **fail closed before push**
 3. Pipeline status = `awaiting_human_approval` (if `published`, returns `already_published`)
-4. Review verdict = `APPROVE` with `blocking_count == 0`
-5. Clean working tree, on Work Order branch
-6. Branch has commits ahead of base; base exists
-7. After `git fetch origin <base>`, upstream base not advanced (or `--auto-rebase` rebases onto `origin/<base>`, aborts cleanly on conflict, records `"rebased": true`)
+4. Review verdict = `APPROVE` with `blocking_count == 0`, and the review report is bound to the current revision: `head_commit` == current `HEAD`, `base_commit` == local base, and `workorder_sha256` == current Work Order digest. Missing binding, changed code, edited Work Order, or a rebase invalidates approval
+5. Clean working tree, on Work Order branch, branch has commits ahead of base
+6. After `git fetch origin <base>`, upstream base not advanced. If it advanced and `--auto-rebase` is passed, the branch is rebased and publication then aborts with a stale-approval error — re-run `review`, then publish again (never pushes an unreviewed revision)
+7. Commit-bound approval is re-checked immediately before push; the push uses `--force-with-lease`
 8. Existing PRs for same head branch checked: open PR reused/updated via `gh pr edit`; merged/closed PR → refusal to avoid duplicates
 9. Fork confirmed as actual fork of target upstream before pushing
 
@@ -702,7 +750,7 @@ A: No. It automates the *mechanical* parts (scouting, cloning, scanning, applyin
 A: Currently GitHub-specific (`gh` CLI, GitHub API). The core pipeline (Builder, Reviewer, Orchestrator) is Git-agnostic and could be adapted.
 
 **Q: Is the PQC reference implementation safe for production?**  
-A: **No.** See [Honest Limitations](#-honest-limitations). Use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) or vendor HSM/KMS with PQC support.
+A: **No.** See [Limitations (Honest & Complete)](#limitations-honest-complete). Use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) or vendor HSM/KMS with PQC support.
 
 **Q: How does this differ from Dependabot / Renovate / GitHub Actions?**  
 A: Those automate *dependency updates*. Cloud Civilization automates *arbitrary code repairs* declared in a Work Order, with full audit trail, sandboxing, and human gate.

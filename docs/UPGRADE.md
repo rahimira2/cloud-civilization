@@ -3,6 +3,28 @@
 This guide covers upgrade notes between Cloud Civilization versions. For the full history see
 [`CHANGELOG.md`](../CHANGELOG.md).
 
+## Upgrading to 0.8.0 (from 0.7.0)
+
+0.8.0 hardens trust and reproducibility. All 0.7.0 commands keep working.
+
+1. **Review approval is now commit-bound**: existing review reports created before 0.8.0 lack
+   `head_commit` / `base_commit` / `workorder_sha256` and are rejected by `publish`. Re-run
+   `civilization review <repo>` (or the Orchestrator) before publishing.
+2. **Auto-rebase requires re-review**: `publish --auto-rebase` still rebases onto the updated
+   upstream base, but then aborts because the reviewed commit changed. Re-run `review`, then
+   `publish --approved` again. Use `--dry-run` to inspect the plan; it never rewrites history.
+3. **New commands**: `workorder lint`, `doccheck`, `demo`, `config show`. Additive.
+4. **Structured output**: `--json` errors now include `error_type`, `hint`, `next_action`,
+   `command`, and `run_id` in addition to `status` and `error`; existing fields are unchanged.
+   `--log-format json` (or `CLOUD_CIVILIZATION_LOG_FORMAT=json`) emits JSON log lines on stderr
+   with `timestamp` and `run_id`.
+5. **Optional config**: `.civilization.toml` in the project root applies defaults for
+   `workspace` and `log_format` to CLI runs; inspect with `civilization config show`.
+   Secrets are rejected in config files — keep using environment variables/key files.
+6. **Release workflow**: tagging `v0.8.0` runs verify/build/install-smoke tests before any
+   PyPI publish. PyPI Trusted Publishing still requires the `pypi` environment/repository
+   configuration on PyPI and GitHub.
+
 ## Upgrading to 0.7.0 (from 0.6.0)
 
 0.7.0 adds real PQC operations and signed Work Orders. All 0.6.0 commands keep working.

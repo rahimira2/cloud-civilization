@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -270,3 +271,111 @@ def load_work_order(path, check_sources: bool = True) -> dict:
     if errors:
         raise WorkOrderError(errors)
     return order
+
+
+def lint_work_order(path: str, check_sources: bool = True) -> dict:
+    """Lint a Work Order without raising, returning a structured report.
+
+    Unlike :func:`load_work_order`, this never clones, runs commands, or mutates
+    a repository: it only reports structural and path problems. Useful for
+    ``civilization workorder lint`` and editor integration.
+    """
+    path = Path(path)
+    report: dict = {
+        "workorder": str(path),
+        "ok": False,
+        "valid": False,
+        "errors": [],
+        "warnings": [],
+    }
+    if not path.is_file():
+        report["errors"].append(f"Work Order not found: {path}")
+        report["message"] = "file not found"
+        return report
+
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        report["errors"].append(f"cannot read work order: {exc}")
+        report["message"] = "read error"
+        return report
+
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+
+    try:
+        order = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        report["errors"].append(f"invalid JSON: {exc}")
+        report["message"] = "invalid json"
+        return report
+
+    report["schema"] = "cloud-civilization/workorder/v1"
+    if not isinstance(order, dict):
+        report["errors"].append("Work Order must be a JSON object")
+        report["message"] = "not an object"
+        return report
+
+    order_dir = path.resolve().parent if check_sources else None
+    errors = validate_work_order(order, order_dir=order_dir)
+
+    # Warnings (non-blocking): recommended but not required fields.
+    for recommended in ("target_repo", "pr_title"):
+        if recommended not in order:
+            report["warnings"].append(f"recommended field missing: {recommended}")
+
+    report["errors"] = errors
+    report["valid"] = not errors
+    report["ok"] = not errors
+    report["error_count"] = len(errors)
+    report["warning_count"] = len(report["warnings"])
+    report["message"] = "ok" if report["ok"] else "invalid work order; see errors"
+    if isinstance(order, dict):
+        report["repo_name"] = order.get("repo_name")
+        report["branch"] = order.get("branch")
+    return report
+
+
+def workorder_digest(path) -> str:
+    """Return a deterministic SHA-256 digest of a Work Order and its templates.
+
+    The digest covers canonical JSON (so formatting-only edits do not matter),
+    every field, and the bytes of each ``"from"`` template file. Reviewer
+    reports and Publisher approval checks use it to detect Work Order changes
+    made after review.
+    """
+    path = Path(path)
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise WorkOrderError([f"cannot read Work Order for digest: {exc}"]) from exc
+    try:
+        order = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise WorkOrderError([f"cannot parse Work Order for digest: {exc}"]) from exc
+    if not isinstance(order, dict):
+        raise WorkOrderError(["Work Order must be a JSON object"])
+
+    digest = hashlib.sha256()
+    digest.update(b"cloud-civilization/workorder-digest/v1\n")
+    canonical = json.dumps(
+        order, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    digest.update(canonical)
+    base_dir = path.resolve().parent
+    files = order.get("files")
+    for entry in files if isinstance(files, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        ref = entry.get("from")
+        if not isinstance(ref, str):
+            continue
+        source = Path(ref)
+        if not source.is_absolute():
+            source = base_dir / source
+        digest.update(b"\nfrom\0" + ref.encode("utf-8") + b"\0")
+        try:
+            digest.update(hashlib.sha256(source.read_bytes()).hexdigest().encode("ascii"))
+        except OSError:
+            digest.update(b"<missing>")
+    return digest.hexdigest()

@@ -24,7 +24,7 @@ from .common import (
 )
 from .pqcrypto import PQCryptoError
 from .state import PipelineStatus, transition
-from .workorder import WorkOrderError, load_work_order
+from .workorder import WorkOrderError, load_work_order, workorder_digest
 
 WORKORDERS = ROOT / "workorders"
 
@@ -351,13 +351,52 @@ def publish(
     if code != 0 or not ahead.strip().isdigit() or int(ahead.strip()) == 0:
         raise PublisherError(f"branch '{branch}' has no commits ahead of '{resolved_base}'")
 
+    # --- Gate: commit- and Work-Order-bound review approval -----------------
+    head_result = _run(["git", "rev-parse", "--verify", "HEAD"], cwd=repo_dir)
+    if head_result[0] != 0 or not head_result[1].strip():
+        raise PublisherError("could not resolve current HEAD commit")
+    head_sha = head_result[1].strip()
+    base_sha = base_check[1].strip()
+    try:
+        current_workorder_sha256 = workorder_digest(workorder_path)
+    except WorkOrderError as exc:
+        raise PublisherError(f"could not hash Work Order for approval binding: {exc}") from exc
+
+    reviewed_head = review.get("head_commit")
+    reviewed_base = review.get("base_commit")
+    reviewed_workorder = review.get("workorder_sha256")
+    if not reviewed_head or not reviewed_base or not reviewed_workorder:
+        raise PublisherError(
+            "review report is not bound to a commit and Work Order "
+            "(missing head_commit/base_commit/workorder_sha256); "
+            "re-run 'civilization review' before publishing"
+        )
+    if reviewed_head != head_sha:
+        raise PublisherError(
+            f"reviewed commit {reviewed_head[:12]} does not match current HEAD {head_sha[:12]}; "
+            "code changed since review; re-run review before publishing"
+        )
+    if reviewed_base != base_sha:
+        raise PublisherError(
+            f"review base commit {reviewed_base[:12]} does not match current "
+            f"'{resolved_base}' ({base_sha[:12]}); base changed since review; re-run review"
+        )
+    if reviewed_workorder != current_workorder_sha256:
+        raise PublisherError(
+            "Work Order changed since the review report was created; "
+            "re-run review before publishing"
+        )
+    if review.get("branch") not in (None, branch):
+        raise PublisherError(
+            f"review was for branch '{review.get('branch')}', expected '{branch}'"
+        )
+
     # Refresh the upstream base and make sure it has not moved underneath us.
     code, _, fetch_err = _run(["git", "fetch", "origin", resolved_base], cwd=repo_dir, timeout=180)
     if code != 0:
         raise PublisherError(f"git fetch origin {resolved_base} failed: {fetch_err.strip()}")
     code, local_base, _ = _run(["git", "rev-parse", resolved_base], cwd=repo_dir)
     code2, remote_base, _ = _run(["git", "rev-parse", f"origin/{resolved_base}"], cwd=repo_dir)
-    rebased = False
     if code == 0 and code2 == 0 and local_base.strip() != remote_base.strip():
         local_sha = local_base.strip()[:7]
         remote_sha = remote_base.strip()[:7]
@@ -366,6 +405,12 @@ def publish(
                 f"upstream '{resolved_base}' advanced since the branch was built "
                 f"(local {local_sha}, remote {remote_sha}); rebase onto origin/{resolved_base} "
                 "and re-run review, or pass --auto-rebase"
+            )
+        if dry_run:
+            raise PublisherError(
+                f"upstream '{resolved_base}' advanced (local {local_sha}, remote {remote_sha}); "
+                "--auto-rebase would rewrite the reviewed commit in a dry run; "
+                "run publish --auto-rebase without --dry-run to rebase, then re-run review"
             )
         logger.info(
             f"upstream '{resolved_base}' advanced (local {local_sha}, remote {remote_sha}); "
@@ -387,8 +432,24 @@ def publish(
                 f"automatic rebase onto origin/{resolved_base} failed: {detail}; "
                 "resolve the conflicts manually and re-run review"
             )
-        rebased = True
-        logger.info("rebase succeeded; note that the existing review report predates the rebase")
+        # Keep the local base ref in sync with the rebased branch's new base.
+        _run(
+            [
+                "git",
+                *hooks_disabled_args(repo_dir),
+                "update-ref",
+                f"refs/heads/{resolved_base}",
+                remote_base.strip(),
+            ],
+            cwd=repo_dir,
+        )
+        code, new_head, _ = _run(["git", "rev-parse", "HEAD"], cwd=repo_dir)
+        new_short = new_head.strip()[:12] if code == 0 and new_head.strip() else "new commit"
+        raise PublisherError(
+            f"rebased '{branch}' onto origin/{resolved_base} (new HEAD {new_short}); "
+            f"the approval and review were bound to {head_sha[:12]} and are now stale; "
+            "re-run review, then publish --approved again"
+        )
 
     # --- Fork identity ------------------------------------------------------
     code, fork_owner, err = _run(["gh", "api", "user", "--jq", ".login"])
@@ -468,8 +529,11 @@ def publish(
         "draft": draft_pr,
         "labels": merged_labels,
         "reviewers": merged_reviewers,
-        "rebased": rebased,
+        "rebased": False,
         "auto_rebase": auto_rebase,
+        "reviewed_commit": head_sha,
+        "reviewed_base_commit": base_sha,
+        "workorder_sha256": current_workorder_sha256,
         "workorder_signature": workorder_signature,
     }
     if dry_run:
@@ -519,6 +583,13 @@ def publish(
         code, _, err = _run(["git", "remote", "add", "fork", fork_url], cwd=repo_dir)
         if code != 0:
             raise PublisherError(f"could not add fork remote: {err.strip()}")
+
+    # Re-check the reviewed revision immediately before pushing.
+    code, push_head, _ = _run(["git", "rev-parse", "HEAD"], cwd=repo_dir)
+    if code != 0 or push_head.strip() != head_sha:
+        raise PublisherError(
+            "HEAD changed during publication validation; aborting before push"
+        )
 
     ok, push_out, push_err = wait_for_fork(repo_dir, branch, logger=logger)
     if not ok:
@@ -599,6 +670,7 @@ def publish(
         logger.info(f"PR created: {pr_url}")
 
     # --- Persist report, pipeline state, memory ----------------------------
+    approved_at = now()
     report = {
         "repo_name": repo_name,
         "upstream": upstream,
@@ -611,12 +683,23 @@ def publish(
         "draft": draft_pr,
         "labels": merged_labels,
         "reviewers": merged_reviewers,
-        "rebased": rebased,
+        "rebased": False,
         "updated_existing": updated_existing,
         "force_with_lease": True,
         "human_approved": True,
+        "reviewed_commit": head_sha,
+        "reviewed_base_commit": base_sha,
+        "workorder_sha256": current_workorder_sha256,
+        "approval": {
+            "approved": True,
+            "commit": head_sha,
+            "base_commit": base_sha,
+            "workorder_sha256": current_workorder_sha256,
+            "reviewed_at": review.get("reviewed_at"),
+            "approved_at": approved_at,
+        },
         "workorder_signature": workorder_signature,
-        "published_at": now(),
+        "published_at": approved_at,
     }
     write_json(publish_path, report)
 
@@ -627,6 +710,7 @@ def publish(
             "at": now(),
             "pr_url": pr_url,
             "fork": fork_full,
+            "commit": head_sha,
         }
     )
     transition(pipeline, PipelineStatus.PUBLISHED)

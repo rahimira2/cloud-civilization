@@ -86,6 +86,32 @@ The CLI prints the aggregated error and exits `1`. `build --dry-run` performs th
 validation and also requires the target clone to exist (it prints the plan without creating a
 branch, writing files, running commands, or writing a report).
 
+### Linting without executing
+
+`python -m civilization workorder lint <workorder.json> [--json] [--no-check-sources]` runs
+the same structural and path validation without cloning, executing commands, or mutating any
+repository. It returns exit code `0` when the Work Order is valid and `1` otherwise. With
+`--json` the report has this shape:
+
+```json
+{
+  "workorder": "workorders/ddo-fast/workorder.json",
+  "ok": true,
+  "valid": true,
+  "errors": [],
+  "warnings": [],
+  "error_count": 0,
+  "warning_count": 0,
+  "schema": "cloud-civilization/workorder/v1",
+  "repo_name": "ddo-fast",
+  "branch": "civilization/tests-ci-flags"
+}
+```
+
+`--no-check-sources` skips verifying that `"from"` template files exist on disk (useful in
+editors or CI before templates are generated). `warnings` lists non-blocking recommendations
+such as a missing `target_repo` or `pr_title`.
+
 ## Examples
 
 ### Minimal inline Work Order
@@ -382,14 +408,21 @@ Publication is refused unless all gates pass:
    before pushing.
 3. Pipeline status is `awaiting_human_approval` (if already `published`, the Publisher returns
    `already_published` with the existing report instead of publishing again).
-4. Review verdict is `APPROVE` with `blocking_count == 0`.
+4. Review verdict is `APPROVE` with `blocking_count == 0`. The review report must be bound to
+   the exact revision: `head_commit` matches current `HEAD`, `base_commit` matches the local base
+   branch, and `workorder_sha256` matches the current Work Order digest (including `from`
+   templates). If code or the Work Order changed after review, or the branch was rebased, the old
+   approval is stale and publication fails before any push; re-run the Reviewer.
 5. The working tree has no uncommitted tracked changes and is on the Work Order branch.
 6. The branch has commits ahead of the base branch and the base exists.
 7. After `git fetch origin <base>`, the upstream base has not advanced relative to the local
-   base. If it advanced, publication fails with both SHAs unless `--auto-rebase` is passed, in
-   which case the Publisher rebases the branch onto `origin/<base>`, aborts cleanly on conflict,
-   and records `"rebased": true`. Because the existing review report predates the rebase,
-   re-running the Reviewer before publishing is recommended.
+   base. If it advanced, publication fails with both SHAs unless `--auto-rebase` is passed.
+   With `--auto-rebase` (never during `--dry-run`), the Publisher rebases the branch onto
+   `origin/<base>` and aborts cleanly on conflict; the rebase changes `HEAD`, so the existing
+   approval is invalidated and publication aborts with a stale-approval message. Re-run the
+   Reviewer on the rebased commit, then `publish --approved` again. A successful publish
+   report records `reviewed_commit`, `reviewed_base_commit`, `workorder_sha256`,
+   `approval` (commit/base/Work-Order digest + timestamps), and `"rebased": false`.
 8. Existing PRs for the same head branch are checked with `gh pr list --state all`: an existing
    open PR is reused and updated with `gh pr edit <number> --repo <upstream> --title <title>
    --body-file <pr-body.md>` plus `--add-label` / `--add-reviewer` for the Work Order and CLI
@@ -402,8 +435,8 @@ The Publisher pushes the branch to the `fork` remote (never to `origin`) with
 `--force-with-lease` and Git hooks disabled, reuses an existing open PR if present, otherwise
 opens a PR with `gh pr create` plus optional `--draft`, `--label`, and `--reviewer`, then writes
 `workspace/<repo_name>-publish-report.json` (including `draft`, `labels`, `reviewers`,
-`updated_existing`, `rebased`, `force_with_lease`, `workorder_signature`, `notifications`),
-generates the HTML report
+`updated_existing`, `rebased`, `reviewed_commit`, `reviewed_base_commit`, `workorder_sha256`,
+`approval`, `force_with_lease`, `workorder_signature`, `notifications`), generates the HTML report
 and dashboard, appends a publish stage to the pipeline state, transitions the pipeline to
 `published`, sends configured notifications, and syncs collective memory.
 
