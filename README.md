@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Code style: ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)](pyproject.toml)
-[![PyPI release](https://img.shields.io/badge/PyPI-pending%20first%20tag-lightgrey.svg)](.github/workflows/release.yml)
+[![PyPI](https://img.shields.io/pypi/v/cloud-civilization.svg)](https://pypi.org/project/cloud-civilization/)
 
 ---
 
@@ -835,7 +835,7 @@ Work Orders may include source or test templates derived from upstream repositor
 | **Pull Requests** | https://github.com/rahimira2/cloud-civilization/pulls |
 | **Actions (CI)** | https://github.com/rahimira2/cloud-civilization/actions |
 | **Releases** | https://github.com/rahimira2/cloud-civilization/releases |
-| **PyPI** | Published on the first `v*` tag via [Trusted Publishing](.github/workflows/release.yml) |
+| **PyPI** | [cloud-civilization](https://pypi.org/project/cloud-civilization/) — published on `v*` tags via [Trusted Publishing](.github/workflows/release.yml) or the `PYPI_API_TOKEN` repository secret |
 | **Changelog** | [CHANGELOG.md](CHANGELOG.md) |
 | **Contributing** | [CONTRIBUTING.md](CONTRIBUTING.md) |
 

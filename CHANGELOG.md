@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Release workflow supports `workflow_dispatch` for an existing tag and falls back to the
+  `PYPI_API_TOKEN` repository secret (with `skip-existing`) when configured alongside PyPI
+  Trusted Publishing, so a released tag can be published from GitHub Actions without a pending
+  publisher.
+
 ## [0.8.0] - 2026-12-24
 
 Trust and reproducibility: every claim is checked, every approval is bound to an exact revision.

@@ -4,12 +4,21 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to publish (for example v0.8.0)"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
+env:
+  RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -18,6 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
 
       - uses: actions/setup-python@v5
         with:
@@ -43,6 +54,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
 
       - uses: actions/setup-python@v5
         with:
@@ -55,7 +68,7 @@ jobs:
           import re
           from pathlib import Path
 
-          tag = os.environ["GITHUB_REF_NAME"]
+          tag = os.environ["RELEASE_TAG"]
           text = Path("pyproject.toml").read_text(encoding="utf-8")
           match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
           if not match:
@@ -91,7 +104,7 @@ jobs:
           import os
           import civilization
 
-          expected = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          expected = os.environ["RELEASE_TAG"].removeprefix("v")
           installed = importlib.metadata.version("cloud-civilization")
           print("version:", civilization.__version__, "metadata:", installed)
           print("loaded from:", civilization.__file__)
@@ -113,7 +126,7 @@ jobs:
           import os
           import civilization
 
-          expected = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          expected = os.environ["RELEASE_TAG"].removeprefix("v")
           installed = importlib.metadata.version("cloud-civilization")
           print("version:", civilization.__version__, "metadata:", installed)
           print("loaded from:", civilization.__file__)
@@ -133,10 +146,12 @@ jobs:
     name: Publish to PyPI (trusted publishing)
     needs: build
     runs-on: ubuntu-latest
-    # Publishing only happens for tags pushed through this workflow, and the
-    # PyPI Trusted Publisher must be configured for this repository/workflow
-    # with environment "pypi". Enable required reviewers on the GitHub "pypi"
-    # environment if a manual approval gate is desired.
+    # Publishing only happens for tags pushed through this workflow. Preferred
+    # auth is PyPI Trusted Publishing (OIDC) for this repository/workflow with
+    # environment "pypi". If a PYPI_API_TOKEN repository secret is configured,
+    # it is used instead (useful before a pending publisher is verified).
+    # Enable required reviewers on the GitHub "pypi" environment if a manual
+    # approval gate is desired.
     environment:
       name: pypi
       url: https://pypi.org/project/cloud-civilization/
@@ -152,6 +167,9 @@ jobs:
 
       - name: Publish distributions to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN }}
+          skip-existing: true
 
   attest:
     name: Build provenance attestation
@@ -184,6 +202,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
 
       - name: Download build artifacts
         uses: actions/download-artifact@v4
@@ -195,11 +215,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/* \
+            gh release create "$RELEASE_TAG" dist/* \
               --repo "$GITHUB_REPOSITORY" \
-              --title "Cloud Civilization $GITHUB_REF_NAME" \
+              --title "Cloud Civilization $RELEASE_TAG" \
               --generate-notes
           fi
