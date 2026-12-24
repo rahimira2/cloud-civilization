@@ -192,8 +192,8 @@ Initial prototype release.
   `reviewer`, `scout`), `core/loop.py`, `core/memory.py`, Work Order samples and collective
   memory ledger.
 
-[Unreleased]: https://github.com/rahimira2/cloud-civilization/compare/ce8e51a...HEAD
-[0.8.0]: https://github.com/rahimira2/cloud-civilization/compare/6b5c7b9...HEAD
+[Unreleased]: https://github.com/rahimira2/cloud-civilization/compare/97457a8...HEAD
+[0.8.0]: https://github.com/rahimira2/cloud-civilization/compare/6b5c7b9...97457a8
 [0.7.0]: https://github.com/rahimira2/cloud-civilization/compare/13849ff...ce8e51a
 [0.6.0]: https://github.com/rahimira2/cloud-civilization/compare/a36c440...13849ff
 [0.5.0]: https://github.com/rahimira2/cloud-civilization/compare/265c754...a36c440
