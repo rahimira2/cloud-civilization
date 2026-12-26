@@ -40,6 +40,13 @@ DEFAULTS: dict[str, Any] = {
         "container_image": None,
         "container_engine": "auto",
     },
+    "pqc": {
+        "require_native_backend": False,
+        "allowed_backends": [],
+        "require_signed_workorders": False,
+        "allow_reference_dem": True,
+        "allow_pq_ots": True,
+    },
 }
 
 _TOP_LEVEL_TYPES: dict[str, tuple[type, ...]] = {
@@ -50,6 +57,7 @@ _TOP_LEVEL_TYPES: dict[str, tuple[type, ...]] = {
     "log_format": (str,),
     "publish": (dict,),
     "review": (dict,),
+    "pqc": (dict,),
 }
 
 _NESTED_TYPES: dict[str, dict[str, tuple[type, ...]]] = {
@@ -64,6 +72,13 @@ _NESTED_TYPES: dict[str, dict[str, tuple[type, ...]]] = {
         "container_sandbox": (bool,),
         "container_image": (str, type(None)),
         "container_engine": (str,),
+    },
+    "pqc": {
+        "require_native_backend": (bool,),
+        "allowed_backends": (list,),
+        "require_signed_workorders": (bool,),
+        "allow_reference_dem": (bool,),
+        "allow_pq_ots": (bool,),
     },
 }
 
@@ -287,6 +302,11 @@ def _validate_shape(data: dict[str, Any]) -> list[str]:
             continue
         if key in _NESTED_TYPES:
             if not isinstance(value, dict):
+                continue
+            if key == "pqc":
+                from . import pqc_policy
+
+                errors.extend(pqc_policy.validate_policy_section(value))
                 continue
             for child_key, child_value in value.items():
                 child_path = f"{key}.{child_key}"

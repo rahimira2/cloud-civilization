@@ -7,12 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **PQC policy and hardening**: `[pqc]` config (`require_native_backend`, `allowed_backends`,
+  `require_signed_workorders`, `allow_reference_dem`, `allow_pq_ots`), global `--require-native`
+  and `--allow-reference` flags, fail-closed backend resolution, strict bounded JSON/base64
+  parsing, atomic key/signature writes with symlink rejection, encrypted key files v2
+  (`scrypt`/Argon2id + AES-256-GCM via optional `cryptography`; passphrase from
+  `CLOUD_CIVILIZATION_KEY_PASSPHRASE`), Windows ACL/DPAPI best-effort helpers and best-effort
+  zeroization.
+- **ACVP KAT and differential tests**: NIST ACVP FIPS 203/204 known-answer vector subset
+  (`tests/vectors/acvp_kat.json`) as regression tests, cross-backend differential tests, and a
+  separate `native-pqc` CI job installing `.[dev,pqc,crypto]` (the default test job stays
+  dependency-free). This is not full ACVP/CAVP validation.
+- **Hybrid KEM v2**: `hybrid-kem-v2` scheme with an X-Wing-style transcript-binding combiner
+  and weak-X25519 rejection; address version 7.
+- **Envelope v2**: transcript-bound envelope format binding version/scheme/backend/AEAD/KDF,
+  recipient fingerprint, ephemeral public key and KEM ciphertext; auto-selected for
+  `hybrid-kem-v2`, explicit `--envelope-version`, v1 decryption preserved.
+- **Hybrid Work Order signatures**: `pqc keygen-ed25519` and
+  `cloud-civilization/workorder-signature/v2` (ML-DSA + Ed25519 over the same Work Order
+  digest), optional `cryptography` Ed25519 keys with encrypted v2 secret files, repeatable
+  ML-DSA/Ed25519 trust keys for rotation (CLI and `os.pathsep`-separated env vars),
+  auto-detected Ed25519 key files, fail-closed hybrid enforcement and v1 downgrade rejection.
+- **Hedged ML-DSA signing**: `--hedged` on `pqc sign`, `pqc sign-workorder`, `pqc draft` and
+  `pqc fix`; reports include `hedged`, `deterministic` and `hedging_note`.
+
 ### Changed
 
 - Release workflow supports `workflow_dispatch` for an existing tag and falls back to the
   `PYPI_API_TOKEN` repository secret (with `skip-existing`) when configured alongside PyPI
   Trusted Publishing, so a released tag can be published from GitHub Actions without a pending
   publisher.
+- Native ML-DSA signing is always hedged; reference signing is deterministic by default and
+  hedged on request. `deterministic=False` no longer forces the reference backend.
+- Backend policy is enforced on key generation, signing, encryption/decryption and self-tests.
+- Documentation security wording now distinguishes the ACVP vector subset regression tests from
+  full ACVP/CAVP validation.
 
 ## [0.8.0] - 2026-12-24
 

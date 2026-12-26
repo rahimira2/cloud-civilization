@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
+from typing import Any
 
-from . import pqc_ops
+from . import pqc_ops, pqc_policy
 from .common import (
     CivilizationError,
     Logger,
@@ -101,7 +102,8 @@ def build(
     container_image: str | None = None,
     container_engine: str | None = None,
     logger: Logger | None = None,
-    workorder_pubkey: str | None = None,
+    workorder_pubkey: Any = None,
+    workorder_ed25519_pubkey: Any = None,
 ) -> tuple[int, dict]:
     """Execute (or validate, with *dry_run*) a Work Order; return (exit_code, report)."""
     workspace = resolve_workspace(workspace)
@@ -111,17 +113,34 @@ def build(
         work_order_path = work_order_path.resolve()
 
     order = load_work_order(work_order_path)
-    trust_key = pqc_ops.resolve_trusted_pubkey(workorder_pubkey)
+    policy = pqc_policy.current_policy()
+    trust_keys = pqc_ops.resolve_trusted_pubkeys(workorder_pubkey)
+    ed25519_trust_keys = pqc_ops.resolve_trusted_ed25519_pubkeys(workorder_ed25519_pubkey)
+    has_trust = bool(trust_keys or ed25519_trust_keys)
     workorder_signature = None
-    if trust_key:
+    if policy["require_signed_workorders"] and not has_trust:
+        raise CivilizationError(
+            "PQC policy requires signed Work Orders (require_signed_workorders=true); "
+            "pass --workorder-pubkey or set CLOUD_CIVILIZATION_WORKORDER_PUBKEY"
+        )
+    if has_trust:
         try:
-            workorder_signature = pqc_ops.verify_workorder_file(work_order_path, trust_key)
+            workorder_signature = pqc_ops.verify_workorder_file(
+                work_order_path,
+                trust_keys,
+                ed25519_key_path=ed25519_trust_keys,
+            )
         except PQCryptoError as exc:
             raise CivilizationError(f"Work Order signature verification failed: {exc}") from exc
         logger.info(
             f"Work Order signature verified: scheme={workorder_signature['scheme']}, "
             f"backend={workorder_signature['backend']}, "
             f"fingerprint={workorder_signature['public_key_fingerprint']}"
+            + (
+                f", hybrid=true, ed25519_fingerprint={workorder_signature.get('ed25519_public_key_fingerprint')}"
+                if workorder_signature.get("hybrid")
+                else ""
+            )
         )
     elif isinstance(order.get("signature"), dict):
         workorder_signature = {

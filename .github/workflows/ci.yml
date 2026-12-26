@@ -29,3 +29,28 @@ jobs:
         run: python -m civilization doccheck
       - name: Test
         run: pytest -q
+
+  native-pqc:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install optional native PQC dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,pqc,crypto]"
+      - name: Verify native backend is active
+        run: |
+          python -c "import json, subprocess, sys; payload = json.loads(subprocess.check_output([sys.executable, '-m', 'civilization', 'pqc', 'backend', '--json'])); assert payload['default_backend'] in ('pqcrypto', 'oqs'), payload; print('default_backend:', payload['default_backend'])"
+      - name: ACVP KAT and differential tests
+        run: pytest -q tests/test_pqc_acvp.py tests/test_pqc_differential.py tests/test_pqc_backend.py tests/test_pqc_hardening.py
+      - name: Native PQC self-test
+        run: python -m civilization pqc selftest --backend auto --json

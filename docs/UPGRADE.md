@@ -3,6 +3,43 @@
 This guide covers upgrade notes between Cloud Civilization versions. For the full history see
 [`CHANGELOG.md`](../CHANGELOG.md).
 
+## Upgrading to 0.9.0 (from 0.8.0)
+
+0.9.0 is a post-quantum cryptography hardening release. Defaults remain backward compatible and
+existing 0.8.0 commands and key files keep working.
+
+1. **Optional PQC policy**: `.civilization.toml` gains a `[pqc]` table
+   (`require_native_backend`, `allowed_backends`, `require_signed_workorders`,
+   `allow_reference_dem`, `allow_pq_ots`) plus global `--require-native` / `--allow-reference`
+   flags. Without configuration the old permissive behavior applies. Enabling
+   `require_signed_workorders` makes a trusted Work Order key mandatory in Builder/Publisher.
+2. **Encrypted key files (opt-in)**: `pqc keygen --encrypt [--kdf scrypt|argon2id]` writes a
+   `cloud-civilization/pqc-key/v2` secret file (AES-256-GCM) instead of plaintext v1. The
+   passphrase comes from `CLOUD_CIVILIZATION_KEY_PASSPHRASE`. Existing v1 key files still load.
+3. **New hybrid KEM**: `hybrid-kem-v2` is available for keygen/encrypt/decrypt and addresses use
+   version 7. It keeps the same key/ciphertext sizes as `hybrid-kem` but uses a transcript-binding
+   X-Wing-style combiner and rejects weak X25519 outputs.
+4. **Envelope v2**: `pqc encrypt` uses envelope v2 automatically for `hybrid-kem-v2` (v1 for
+   other schemes); pass `--envelope-version 1|2` to override when encrypting. Decryption
+   auto-detects the version, so existing v1 envelopes continue to decrypt unchanged.
+5. **Hybrid Work Order signatures (opt-in)**: generate an Ed25519 key with
+   `pqc keygen-ed25519` (requires optional `cryptography`) and pass `--ed25519-key` to
+   `pqc draft`/`fix` or `pqc sign-workorder` to write a v2 signature containing both ML-DSA and
+   Ed25519 components. Without it, v1 ML-DSA signatures are unchanged. Verify with repeatable
+   `--key` / `--ed25519-key`; `build`, `orchestrate`, `resume`/`retry` and `publish` accept
+   repeatable `--workorder-pubkey` and the new `--workorder-ed25519-pubkey`, plus
+   `CLOUD_CIVILIZATION_WORKORDER_ED25519_PUBKEY` (multiple paths separated by `os.pathsep`).
+   If Ed25519 trust keys are configured, a v1 Work Order signature is rejected.
+6. **Hedged signing**: `--hedged` on `pqc sign`, `pqc sign-workorder`, `pqc draft` and `pqc fix`
+   requests randomized ML-DSA signing. Reference signing stays deterministic by default; native
+   signing is always hedged. `deterministic=False` no longer forces the reference backend when
+   `pqcrypto` is installed; reports include `hedged`, `deterministic` and `hedging_note`.
+7. **Vector and differential tests**: the suite includes an ACVP FIPS 203/204 known-answer
+   vector subset and cross-backend checks; a separate `native-pqc` CI job installs
+   `.[dev,pqc,crypto]`. The default test job remains dependency-free. This is regression testing,
+   not ACVP/CAVP certification.
+8. **New command**: `pqc keygen-ed25519`. Existing commands remain unchanged.
+
 ## Upgrading to 0.8.0 (from 0.7.0)
 
 0.8.0 hardens trust and reproducibility. All 0.7.0 commands keep working.

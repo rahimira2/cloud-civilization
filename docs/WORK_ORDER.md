@@ -37,7 +37,7 @@ workorders/<repo_name>/workorder.json
 | `pr_draft` | no | boolean | Create the Pull Request as a draft. Default `false`; `publish --draft` overrides to `true`. |
 | `pr_labels` | no | list | Labels to add when creating a new Pull Request. Each entry must be a non-empty string; merged with `publish --label`. |
 | `pr_reviewers` | no | list | GitHub logins to request review from when creating a new Pull Request. Each entry must be a non-empty string; merged with `publish --reviewer`. |
-| `signature` | no | object | Optional ML-DSA Work Order signature written by `pqc sign-workorder` or `pqc draft --sign-key`. Schema validation allows it; Builder/Publisher verify it fail-closed when a trust anchor (`--workorder-pubkey` or `CLOUD_CIVILIZATION_WORKORDER_PUBKEY`) is configured. |
+| `signature` | no | object | Optional ML-DSA (v1) or hybrid ML-DSA + Ed25519 (v2) Work Order signature written by `pqc sign-workorder` or `pqc draft --sign-key` (optionally with `--ed25519-key`). Schema validation allows it; Builder/Publisher verify it fail-closed when a trust anchor (`--workorder-pubkey`, `--workorder-ed25519-pubkey`, their env vars, or policy `require_signed_workorders`) is configured. |
 
 \* At least one entry in `files` or `delete` is required; an empty Work Order is rejected.
 
@@ -184,7 +184,7 @@ It replaces every `"from"` entry with inline `"content"` and fails if a source f
 
 ### Signed Work Orders (post-quantum)
 
-A Work Order may carry an optional ML-DSA signature:
+A Work Order may carry an optional ML-DSA signature (or a hybrid ML-DSA + Ed25519 signature):
 
 ```json
 "signature": {
@@ -211,13 +211,35 @@ and `from_digests` mapping every `from` template path to the SHA-256 of its byte
 both the Work Order fields and template contents. Only `ml-dsa-44/65/87` keys are accepted;
 `pq-ots` is rejected for Work Orders.
 
-Verify explicitly with `pqc verify-workorder workorder.json --key trusted.public.json`. To
-enforce signatures on execution/publication, pass `--workorder-pubkey <public.json>` to `build`,
-`orchestrate`, `resume`/`retry`, or `publish`, or set
-`CLOUD_CIVILIZATION_WORKORDER_PUBKEY`. When a trust anchor is configured, missing, tampered,
-wrong-key, or wrong-scheme signatures fail closed before any mutation or push. Without a trust
-anchor, signed Work Orders are accepted and recorded as `unverified` in reports; unsigned Work
-Orders behave as before.
+For hybrid post-quantum + classical signatures, generate an Ed25519 key with
+`pqc keygen-ed25519 --out keys --name signer-ed` (requires optional `cryptography`) and pass
+`--ed25519-key keys/signer-ed.secret.json` to `pqc draft`/`fix` or `pqc sign-workorder`. The
+signature then uses `format: "cloud-civilization/workorder-signature/v2"` with the same top-level
+ML-DSA fields plus an `ed25519` object (`algorithm`, `backend: "cryptography"`, `context:
+"cloud-civilization/workorder/ed25519/v1"`, `public_key_fingerprint`, `value`). Both components
+sign the same digest (Ed25519 signs `context + b"\0" + digest`). Without `--ed25519-key`, v1 is
+unchanged. Pass `--hedged` to request hedged ML-DSA signing.
+
+Verify explicitly with:
+
+```bash
+python -m civilization pqc verify-workorder workorder.json \
+  --key trusted.public.json [--key old.public.json] \
+  --ed25519-key signer-ed.public.json
+```
+
+`--key` and `--ed25519-key` are repeatable for key rotation; Ed25519 key files passed via
+`--key` are auto-detected. A v2 signature fails closed unless at least one trusted ML-DSA key and
+one trusted Ed25519 key verify; configuring Ed25519 trust keys makes v1 signatures fail closed.
+
+To enforce signatures on execution/publication, pass repeatable `--workorder-pubkey <public.json>`
+and `--workorder-ed25519-pubkey <public.json>` to `build`, `orchestrate`, `resume`/`retry`, or
+`publish`, or set `CLOUD_CIVILIZATION_WORKORDER_PUBKEY` and
+`CLOUD_CIVILIZATION_WORKORDER_ED25519_PUBKEY` (multiple paths separated by `os.pathsep`). When a
+trust anchor is configured, missing, tampered, wrong-key, wrong-scheme, or hybrid-downgraded
+signatures fail closed before any mutation or push. Without a trust anchor, signed Work Orders are
+accepted and recorded as `unverified` in reports; unsigned Work Orders behave as before. The
+`[pqc] require_signed_workorders = true` policy makes a trust anchor mandatory.
 
 ### Builder Execution Semantics
 
@@ -225,8 +247,8 @@ Orders behave as before.
 
 1. **Load and validate** the Work Order (including checking `from` sources exist, protected
    paths, size limits, and binary content), verify that `workspace/<repo_name>` is a git
-   repository, and verify the ML-DSA signature when a trust anchor is configured (failing closed
-   before any mutation).
+   repository, and verify the ML-DSA (or hybrid ML-DSA + Ed25519) signature when a trust anchor is
+   configured (failing closed before any mutation).
 2. **Container policy** (if `container_sandbox` or `--container-sandbox` is set): resolve the
    container engine (`--container-engine` / Work Order `container_engine` / env
    `CLOUD_CIVILIZATION_CONTAINER_ENGINE` / auto-detect `docker` then `podman`) before any
@@ -402,10 +424,10 @@ and uses:
 Publication is refused unless all gates pass:
 
 1. `--approved` was passed.
-2. If a Work Order trust anchor is configured (`--workorder-pubkey` or
-   `CLOUD_CIVILIZATION_WORKORDER_PUBKEY`), the Work Order has a valid ML-DSA signature from that
-   key over the current Work Order and `from` templates; otherwise publication fails closed
-   before pushing.
+2. If a Work Order trust anchor is configured (`--workorder-pubkey` /
+   `--workorder-ed25519-pubkey`, their env vars, or policy `require_signed_workorders`), the Work
+   Order has valid ML-DSA (and Ed25519 for hybrid v2) signature(s) from a trusted key over the
+   current Work Order and `from` templates; otherwise publication fails closed before pushing.
 3. Pipeline status is `awaiting_human_approval` (if already `published`, the Publisher returns
    `already_published` with the existing report instead of publishing again).
 4. Review verdict is `APPROVE` with `blocking_count == 0`. The review report must be bound to

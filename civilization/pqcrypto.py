@@ -15,8 +15,10 @@ Security notice
 ---------------
 These implementations are written for auditability, tests, and migration
 scaffolding. They are NOT constant-time, have NOT been independently audited,
-and have NOT been validated against the official NIST ACVP vectors. Do not use
-them to protect real funds. Production wallets should use a reviewed library
+and have NOT been validated or certified as a FIPS 203/204 module. They match
+the official NIST ACVP vector subset in ``tests/vectors/acvp_kat.json`` (KAT
+regression tests, not ACVP/CAVP certification). Do not use them to protect real
+funds. Production wallets should use a reviewed library
 (such as liboqs, OpenSSL 3.5+, BoringSSL, or a vendor HSM/KMS) and should follow
 the hybrid migration guidance produced by ``civilization pqc plan``.
 """
@@ -40,6 +42,7 @@ __all__ = [
     "HYBRID_KEM_PUBLIC_KEY_SIZE",
     "HYBRID_KEM_SECRET_KEY_SIZE",
     "HYBRID_KEM_CIPHERTEXT_SIZE",
+    "HYBRID_KEM_V2_LABEL",
     "PQ_OTS_PUBLIC_KEY_SIZE",
     "PQ_OTS_SECRET_KEY_SIZE",
     "PQ_OTS_SIGNATURE_SIZE",
@@ -47,6 +50,7 @@ __all__ = [
     "ml_kem_keygen",
     "ml_kem_encaps",
     "ml_kem_decaps",
+    "ml_kem_public_from_secret",
     "ml_dsa_keygen",
     "ml_dsa_sign",
     "ml_dsa_verify",
@@ -55,6 +59,9 @@ __all__ = [
     "hybrid_kem_keygen",
     "hybrid_kem_encaps",
     "hybrid_kem_decaps",
+    "hybrid_kem_v2_keygen",
+    "hybrid_kem_v2_encaps",
+    "hybrid_kem_v2_decaps",
     "pq_ots_keygen",
     "pq_ots_sign",
     "pq_ots_verify",
@@ -83,6 +90,15 @@ ML_DSA_65_SIGNATURE_SIZE = 3309
 HYBRID_KEM_PUBLIC_KEY_SIZE = 32 + ML_KEM_768_PUBLIC_KEY_SIZE
 HYBRID_KEM_SECRET_KEY_SIZE = 32 + ML_KEM_768_SECRET_KEY_SIZE
 HYBRID_KEM_CIPHERTEXT_SIZE = 32 + ML_KEM_768_CIPHERTEXT_SIZE
+HYBRID_KEM_V2_LABEL = b"cloud-civilization/hybrid-kem-v2"
+HYBRID_KEM_V2_COMBINER_BITS = 256
+
+# FIPS 203 ML-KEM-768 decapsulation key layout:
+#   dk_PKE (1152) || ek (1184) || H(ek) (32) || z (32) = 2400 bytes
+REQUIRED_ML_KEM_768_SECRET_KEY_SIZE = ML_KEM_768_SECRET_KEY_SIZE
+ML_KEM_768_EK_OFFSET = (
+    ML_KEM_768_SECRET_KEY_SIZE - ML_KEM_768_PUBLIC_KEY_SIZE - 64
+)
 
 PQ_OTS_PUBLIC_KEY_SIZE = 32
 PQ_OTS_SECRET_KEY_SIZE = 32
@@ -120,7 +136,15 @@ SCHEME_INFO = {
     },
     "hybrid-kem": {
         "kind": "kem",
-        "standard": "X25519 + ML-KEM-768",
+        "standard": "X25519 + ML-KEM-768 (v1 combiner)",
+        "public_key_size": HYBRID_KEM_PUBLIC_KEY_SIZE,
+        "secret_key_size": HYBRID_KEM_SECRET_KEY_SIZE,
+        "ciphertext_size": HYBRID_KEM_CIPHERTEXT_SIZE,
+        "shared_secret_size": 32,
+    },
+    "hybrid-kem-v2": {
+        "kind": "kem",
+        "standard": "X25519 + ML-KEM-768 (v2 transcript combiner)",
         "public_key_size": HYBRID_KEM_PUBLIC_KEY_SIZE,
         "secret_key_size": HYBRID_KEM_SECRET_KEY_SIZE,
         "ciphertext_size": HYBRID_KEM_CIPHERTEXT_SIZE,
@@ -142,6 +166,7 @@ _ADDRESS_SCHEMES = {
     4: "ml-kem-768",
     5: "hybrid-kem",
     6: "pq-ots",
+    7: "hybrid-kem-v2",
 }
 _ADDRESS_VERSIONS = {name: version for version, name in _ADDRESS_SCHEMES.items()}
 
@@ -565,6 +590,18 @@ def ml_kem_decaps(dk: bytes, ciphertext: bytes) -> bytes:
     if hmac.compare_digest(ciphertext, reencrypted):
         return shared_prime
     return rejected
+
+
+def ml_kem_public_from_secret(secret_key: bytes) -> bytes:
+    """Extract the ML-KEM-768 encapsulation key embedded in a FIPS 203 decapsulation key."""
+    if not isinstance(secret_key, (bytes, bytearray)) or len(secret_key) != ML_KEM_768_SECRET_KEY_SIZE:
+        raise PQCryptoError(
+            f"ML-KEM-768 decapsulation key must be {ML_KEM_768_SECRET_KEY_SIZE} bytes"
+        )
+    secret = bytes(secret_key)
+    return secret[
+        ML_KEM_768_EK_OFFSET : ML_KEM_768_EK_OFFSET + ML_KEM_768_PUBLIC_KEY_SIZE
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -1379,6 +1416,108 @@ def hybrid_kem_decaps(secret_key: bytes, ciphertext: bytes) -> bytes:
     return _hybrid_combine(x_shared, kem_shared)
 
 
+def _hybrid_v2_combine(
+    x_shared: bytes,
+    kem_shared: bytes,
+    ephemeral_public: bytes,
+    kem_ciphertext: bytes,
+    recipient_x_public: bytes,
+    recipient_kem_public: bytes,
+) -> bytes:
+    """X-Wing-style combiner that binds both shared secrets, ciphertexts and keys.
+
+    All inputs have fixed sizes, so concatenation is unambiguous.  Binding the
+    ciphertexts and both recipient public keys prevents re-encapsulation and
+    key-substitution attacks that the v1 combiner did not cover.
+    """
+    return hashlib.sha3_256(
+        HYBRID_KEM_V2_LABEL
+        + x_shared
+        + kem_shared
+        + ephemeral_public
+        + kem_ciphertext
+        + recipient_x_public
+        + recipient_kem_public
+    ).digest()
+
+
+def hybrid_kem_v2_keygen(seed: bytes | None = None) -> tuple[bytes, bytes]:
+    """Generate a hybrid X25519 + ML-KEM-768 v2 keypair (96-byte seed for tests)."""
+    if seed is None:
+        seed = os.urandom(96)
+    if not isinstance(seed, (bytes, bytearray)) or len(seed) != 96:
+        raise PQCryptoError("hybrid KEM v2 seed must be exactly 96 bytes")
+    seed = bytes(seed)
+    x_public, x_secret = x25519_keygen(seed[:32])
+    kem_public, kem_secret = ml_kem_keygen(seed[32:])
+    return x_public + kem_public, x_secret + kem_secret
+
+
+def hybrid_kem_v2_encaps(
+    public_key: bytes, seed: bytes | None = None
+) -> tuple[bytes, bytes]:
+    """Encapsulate to a hybrid v2 public key; returns (shared_secret, ciphertext)."""
+    if not isinstance(public_key, (bytes, bytearray)) or len(public_key) != HYBRID_KEM_PUBLIC_KEY_SIZE:
+        raise PQCryptoError(
+            f"hybrid KEM public key must be {HYBRID_KEM_PUBLIC_KEY_SIZE} bytes"
+        )
+    public_key = bytes(public_key)
+    if seed is None:
+        seed = os.urandom(64)
+    if not isinstance(seed, (bytes, bytearray)) or len(seed) != 64:
+        raise PQCryptoError("hybrid KEM v2 encapsulation randomness must be 64 bytes")
+    seed = bytes(seed)
+    recipient_x_public = public_key[:32]
+    recipient_kem_public = public_key[32:]
+    ephemeral_seed, kem_seed = seed[:32], seed[32:]
+    ephemeral_public = x25519(ephemeral_seed, _X25519_BASE)
+    x_shared = x25519(ephemeral_seed, recipient_x_public)
+    if x_shared == bytes(32):
+        raise PQCryptoError("X25519 shared secret is all zero (invalid public key)")
+    kem_shared, kem_ciphertext = ml_kem_encaps(recipient_kem_public, seed=kem_seed)
+    shared = _hybrid_v2_combine(
+        x_shared,
+        kem_shared,
+        ephemeral_public,
+        kem_ciphertext,
+        recipient_x_public,
+        recipient_kem_public,
+    )
+    return shared, ephemeral_public + kem_ciphertext
+
+
+def hybrid_kem_v2_decaps(secret_key: bytes, ciphertext: bytes) -> bytes:
+    """Decapsulate a hybrid v2 ciphertext with a hybrid v2 secret key."""
+    if not isinstance(secret_key, (bytes, bytearray)) or len(secret_key) != HYBRID_KEM_SECRET_KEY_SIZE:
+        raise PQCryptoError(
+            f"hybrid KEM secret key must be {HYBRID_KEM_SECRET_KEY_SIZE} bytes"
+        )
+    if not isinstance(ciphertext, (bytes, bytearray)) or len(ciphertext) != HYBRID_KEM_CIPHERTEXT_SIZE:
+        raise PQCryptoError(
+            f"hybrid KEM ciphertext must be {HYBRID_KEM_CIPHERTEXT_SIZE} bytes"
+        )
+    secret_key = bytes(secret_key)
+    ciphertext = bytes(ciphertext)
+    x_secret = secret_key[:32]
+    kem_secret = secret_key[32:]
+    recipient_x_public = x25519(x_secret, _X25519_BASE)
+    recipient_kem_public = ml_kem_public_from_secret(kem_secret)
+    ephemeral_public = ciphertext[:32]
+    kem_ciphertext = ciphertext[32:]
+    x_shared = x25519(x_secret, ephemeral_public)
+    if x_shared == bytes(32):
+        raise PQCryptoError("X25519 shared secret is all zero (invalid ciphertext)")
+    kem_shared = ml_kem_decaps(kem_secret, kem_ciphertext)
+    return _hybrid_v2_combine(
+        x_shared,
+        kem_shared,
+        ephemeral_public,
+        kem_ciphertext,
+        recipient_x_public,
+        recipient_kem_public,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Hash-based one-time signature (WOTS+ style, Keccak-256, on-chain friendly)
 # ---------------------------------------------------------------------------
@@ -1614,6 +1753,8 @@ def generate_keypair(scheme: str, seed: bytes | None = None) -> tuple[bytes, byt
         return ml_kem_keygen(seed)
     if scheme == "hybrid-kem":
         return hybrid_kem_keygen(seed)
+    if scheme == "hybrid-kem-v2":
+        return hybrid_kem_v2_keygen(seed)
     if scheme in _DSA_PARAMS:
         return ml_dsa_keygen(seed, scheme)
     if scheme == "pq-ots":
@@ -1628,6 +1769,8 @@ def encapsulate(
         return ml_kem_encaps(public_key, seed)
     if scheme == "hybrid-kem":
         return hybrid_kem_encaps(public_key, seed)
+    if scheme == "hybrid-kem-v2":
+        return hybrid_kem_v2_encaps(public_key, seed)
     raise PQCryptoError(f"Scheme does not support encapsulation: {scheme}")
 
 
@@ -1636,6 +1779,8 @@ def decapsulate(scheme: str, secret_key: bytes, ciphertext: bytes) -> bytes:
         return ml_kem_decaps(secret_key, ciphertext)
     if scheme == "hybrid-kem":
         return hybrid_kem_decaps(secret_key, ciphertext)
+    if scheme == "hybrid-kem-v2":
+        return hybrid_kem_v2_decaps(secret_key, ciphertext)
     raise PQCryptoError(f"Scheme does not support decapsulation: {scheme}")
 
 
@@ -1749,6 +1894,19 @@ def self_test(include_large: bool = True, quick: bool = False) -> dict:
         check(
             "hybrid-kem-tamper-rejects",
             hybrid_kem_decaps(h_secret, bytes(h_tampered)) != h_shared,
+        )
+
+        v2_public, v2_secret = hybrid_kem_v2_keygen(bytes(range(96)))
+        v2_shared, v2_ciphertext = hybrid_kem_v2_encaps(v2_public, bytes(range(64)))
+        check(
+            "hybrid-kem-v2-roundtrip",
+            hybrid_kem_v2_decaps(v2_secret, v2_ciphertext) == v2_shared,
+        )
+        v2_tampered = bytearray(v2_ciphertext)
+        v2_tampered[-1] ^= 0x01
+        check(
+            "hybrid-kem-v2-tamper-rejects",
+            hybrid_kem_v2_decaps(v2_secret, bytes(v2_tampered)) != v2_shared,
         )
 
         ots_public, ots_secret = pq_ots_keygen(bytes(range(32)))

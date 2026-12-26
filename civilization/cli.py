@@ -21,6 +21,7 @@ from . import (
     pqc,
     pqc_backend,
     pqc_ops,
+    pqc_policy,
     publisher,
     report,
     reviewer,
@@ -48,6 +49,8 @@ def _add_common_flags(parser: argparse.ArgumentParser, suppress: bool = False) -
     json_default = argparse.SUPPRESS if suppress else False
     verbose_default = argparse.SUPPRESS if suppress else False
     log_format_default = argparse.SUPPRESS if suppress else None
+    require_native_default = argparse.SUPPRESS if suppress else False
+    allow_reference_default = argparse.SUPPRESS if suppress else False
     parser.add_argument(
         "--workspace",
         default=workspace_default,
@@ -70,6 +73,24 @@ def _add_common_flags(parser: argparse.ArgumentParser, suppress: bool = False) -
         choices=("text", "json"),
         default=log_format_default,
         help="Log line format: text or json (env: CLOUD_CIVILIZATION_LOG_FORMAT; config: log_format)",
+    )
+    parser.add_argument(
+        "--require-native",
+        action="store_true",
+        default=require_native_default,
+        help=(
+            "Require a native PQC backend and fail closed instead of falling back to "
+            "pure Python (config: pqc.require_native_backend)"
+        ),
+    )
+    parser.add_argument(
+        "--allow-reference",
+        action="store_true",
+        default=allow_reference_default,
+        help=(
+            "Allow the pure-Python reference PQC backend even when config policy disables it "
+            "(override for one invocation)"
+        ),
     )
 
 
@@ -132,7 +153,23 @@ def build_parser() -> argparse.ArgumentParser:
     _add_container_flags(p)
     p.add_argument(
         "--workorder-pubkey",
-        help="Trusted ML-DSA public key JSON; require and verify the Work Order signature (env: CLOUD_CIVILIZATION_WORKORDER_PUBKEY)",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help=(
+            "Trusted ML-DSA public key JSON; require and verify the Work Order signature "
+            "(repeatable; env: CLOUD_CIVILIZATION_WORKORDER_PUBKEY)"
+        ),
+    )
+    p.add_argument(
+        "--workorder-ed25519-pubkey",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help=(
+            "Trusted Ed25519 public key JSON for hybrid Work Order signatures (repeatable; "
+            "env: CLOUD_CIVILIZATION_WORKORDER_ED25519_PUBKEY)"
+        ),
     )
 
     p = sub.add_parser("review", help="Audit a Builder branch against its base branch")
@@ -206,7 +243,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--workorder-pubkey",
-        help="Trusted ML-DSA public key JSON for Work Order signature verification (env: CLOUD_CIVILIZATION_WORKORDER_PUBKEY)",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help=(
+            "Trusted ML-DSA public key JSON for Work Order signature verification "
+            "(repeatable; env: CLOUD_CIVILIZATION_WORKORDER_PUBKEY)"
+        ),
+    )
+    p.add_argument(
+        "--workorder-ed25519-pubkey",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help=(
+            "Trusted Ed25519 public key JSON for hybrid Work Order signatures "
+            "(repeatable; env: CLOUD_CIVILIZATION_WORKORDER_ED25519_PUBKEY)"
+        ),
     )
 
     for resume_name in ("resume", "retry"):
@@ -246,7 +299,23 @@ def build_parser() -> argparse.ArgumentParser:
 
         rp.add_argument(
             "--workorder-pubkey",
-            help="Trusted ML-DSA public key JSON for Work Order signature verification (env: CLOUD_CIVILIZATION_WORKORDER_PUBKEY)",
+            action="append",
+            default=[],
+            metavar="PATH",
+            help=(
+                "Trusted ML-DSA public key JSON for Work Order signature verification "
+                "(repeatable; env: CLOUD_CIVILIZATION_WORKORDER_PUBKEY)"
+            ),
+        )
+        rp.add_argument(
+            "--workorder-ed25519-pubkey",
+            action="append",
+            default=[],
+            metavar="PATH",
+            help=(
+                "Trusted Ed25519 public key JSON for hybrid Work Order signatures "
+                "(repeatable; env: CLOUD_CIVILIZATION_WORKORDER_ED25519_PUBKEY)"
+            ),
         )
 
     p = sub.add_parser("draft", help="Generate a draft Work Order and context pack from a Blueprint")
@@ -311,7 +380,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--workorder-pubkey",
-        help="Trusted ML-DSA public key JSON; require and verify the Work Order signature (env: CLOUD_CIVILIZATION_WORKORDER_PUBKEY)",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help=(
+            "Trusted ML-DSA public key JSON; require and verify the Work Order signature "
+            "(repeatable; env: CLOUD_CIVILIZATION_WORKORDER_PUBKEY)"
+        ),
+    )
+    p.add_argument(
+        "--workorder-ed25519-pubkey",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help=(
+            "Trusted Ed25519 public key JSON for hybrid Work Order signatures (repeatable; "
+            "env: CLOUD_CIVILIZATION_WORKORDER_ED25519_PUBKEY)"
+        ),
     )
 
     p = sub.add_parser("feedback", help="Read PR comments/reviews from GitHub for the next cycle")
@@ -371,6 +456,15 @@ def build_parser() -> argparse.ArgumentParser:
     pqc_draft.add_argument("--output", help="Where to write the draft Work Order JSON")
     pqc_draft.add_argument("--sign-key", help="Secret key JSON used to ML-DSA sign the draft Work Order")
     pqc_draft.add_argument(
+        "--ed25519-key",
+        help="Ed25519 secret key JSON; produces a hybrid v2 Work Order signature",
+    )
+    pqc_draft.add_argument(
+        "--hedged",
+        action="store_true",
+        help="Request hedged (randomized) ML-DSA signing instead of deterministic signing",
+    )
+    pqc_draft.add_argument(
         "--sign-backend",
         default="auto",
         choices=PQC_BACKENDS,
@@ -382,6 +476,15 @@ def build_parser() -> argparse.ArgumentParser:
     pqc_fix.add_argument("path", help="Directory to scan and scaffold")
     pqc_fix.add_argument("--output", help="Where to write the draft Work Order JSON")
     pqc_fix.add_argument("--sign-key", help="Secret key JSON used to ML-DSA sign the draft Work Order")
+    pqc_fix.add_argument(
+        "--ed25519-key",
+        help="Ed25519 secret key JSON; produces a hybrid v2 Work Order signature",
+    )
+    pqc_fix.add_argument(
+        "--hedged",
+        action="store_true",
+        help="Request hedged (randomized) ML-DSA signing instead of deterministic signing",
+    )
     pqc_fix.add_argument(
         "--sign-backend",
         default="auto",
@@ -418,6 +521,43 @@ def build_parser() -> argparse.ArgumentParser:
     pqc_keygen.add_argument("--backend", default="auto", choices=PQC_BACKENDS)
     pqc_keygen.add_argument("--hrp", default="pqc", help="Address human-readable prefix (default: pqc)")
     pqc_keygen.add_argument("--force", action="store_true", help="Overwrite existing key files")
+    pqc_keygen.add_argument(
+        "--encrypt",
+        action="store_true",
+        help=(
+            "Encrypt the secret key file (v2) with AES-256-GCM; passphrase is read from "
+            f"{pqc_ops.KEY_PASSPHRASE_ENV}"
+        ),
+    )
+    pqc_keygen.add_argument(
+        "--kdf",
+        default="scrypt",
+        choices=pqc_ops.KEY_KDF_MODES,
+        help="KDF for encrypted secret key files (default: scrypt)",
+    )
+
+    pqc_keygen_ed = pqc_sub.add_parser(
+        "keygen-ed25519",
+        help="Generate an Ed25519 keypair for hybrid Work Order signatures (optional cryptography)",
+    )
+    _add_common_flags(pqc_keygen_ed, suppress=True)
+    pqc_keygen_ed.add_argument("--out", required=True, help="Output directory for the key files")
+    pqc_keygen_ed.add_argument("--name", default="ed25519", help="Base filename (default: ed25519)")
+    pqc_keygen_ed.add_argument("--force", action="store_true", help="Overwrite existing key files")
+    pqc_keygen_ed.add_argument(
+        "--encrypt",
+        action="store_true",
+        help=(
+            "Encrypt the secret key file (v2) with AES-256-GCM; passphrase is read from "
+            f"{pqc_ops.KEY_PASSPHRASE_ENV}"
+        ),
+    )
+    pqc_keygen_ed.add_argument(
+        "--kdf",
+        default="scrypt",
+        choices=pqc_ops.KEY_KDF_MODES,
+        help="KDF for encrypted secret key files (default: scrypt)",
+    )
 
     pqc_address = pqc_sub.add_parser("address", help="Derive or decode a versioned PQC address")
     _add_common_flags(pqc_address, suppress=True)
@@ -435,6 +575,11 @@ def build_parser() -> argparse.ArgumentParser:
     pqc_sign.add_argument("--scheme", choices=sorted(SCHEME_INFO), help="Scheme (inferred from key JSON)")
     pqc_sign.add_argument("--context", default="", help="ML-DSA context string (default: empty)")
     pqc_sign.add_argument("--backend", default="auto", choices=PQC_BACKENDS)
+    pqc_sign.add_argument(
+        "--hedged",
+        action="store_true",
+        help="Request hedged (randomized) ML-DSA signing instead of deterministic signing",
+    )
 
     pqc_verify = pqc_sub.add_parser("verify", help="Verify a raw signature file with a public key")
     _add_common_flags(pqc_verify, suppress=True)
@@ -454,6 +599,12 @@ def build_parser() -> argparse.ArgumentParser:
     pqc_encrypt.add_argument("--aad", default="", help="Additional authenticated data text")
     pqc_encrypt.add_argument("--backend", default="auto", choices=PQC_BACKENDS)
     pqc_encrypt.add_argument("--aead", default="auto", choices=PQC_AEAD_MODES)
+    pqc_encrypt.add_argument(
+        "--envelope-version",
+        default="auto",
+        choices=("auto", "1", "2"),
+        help="Envelope format version (auto: 2 for hybrid-kem-v2, 1 otherwise)",
+    )
 
     pqc_decrypt = pqc_sub.add_parser("decrypt", help="Decrypt a JSON envelope with a KEM secret key")
     _add_common_flags(pqc_decrypt, suppress=True)
@@ -467,15 +618,38 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_flags(pqc_sign_wo, suppress=True)
     pqc_sign_wo.add_argument("workorder", help="Path to the Work Order JSON file")
     pqc_sign_wo.add_argument("--key", required=True, help="ML-DSA secret key JSON or raw key file")
+    pqc_sign_wo.add_argument(
+        "--ed25519-key",
+        help="Ed25519 secret key JSON; produces a hybrid v2 Work Order signature",
+    )
     pqc_sign_wo.add_argument("--scheme", choices=sorted(SCHEME_INFO), help="Scheme (inferred from key JSON)")
     pqc_sign_wo.add_argument("--backend", default="auto", choices=PQC_BACKENDS)
+    pqc_sign_wo.add_argument(
+        "--hedged",
+        action="store_true",
+        help="Request hedged (randomized) ML-DSA signing instead of deterministic signing",
+    )
 
     pqc_verify_wo = pqc_sub.add_parser(
-        "verify-workorder", help="Verify a signed Work Order with a trusted ML-DSA public key"
+        "verify-workorder",
+        help="Verify a signed Work Order with trusted ML-DSA (and Ed25519) public key(s)",
     )
     _add_common_flags(pqc_verify_wo, suppress=True)
     pqc_verify_wo.add_argument("workorder", help="Path to the Work Order JSON file")
-    pqc_verify_wo.add_argument("--key", required=True, help="Trusted ML-DSA public key JSON or raw key file")
+    pqc_verify_wo.add_argument(
+        "--key",
+        action="append",
+        required=True,
+        metavar="PATH",
+        help="Trusted ML-DSA public key JSON (repeatable; Ed25519 files are auto-detected)",
+    )
+    pqc_verify_wo.add_argument(
+        "--ed25519-key",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Trusted Ed25519 public key JSON for hybrid Work Order signatures (repeatable)",
+    )
     pqc_verify_wo.add_argument("--scheme", choices=sorted(SCHEME_INFO), help="Scheme (inferred from key JSON)")
     pqc_verify_wo.add_argument("--backend", default="auto", choices=PQC_BACKENDS)
 
@@ -630,6 +804,7 @@ def _cmd_build(args, logger: Logger) -> int:
         container_image=args.container_image,
         container_engine=args.container_engine,
         workorder_pubkey=getattr(args, "workorder_pubkey", None),
+        workorder_ed25519_pubkey=getattr(args, "workorder_ed25519_pubkey", None),
         logger=logger,
     )
     if args.json:
@@ -673,6 +848,7 @@ def _cmd_orchestrate(args, logger: Logger) -> int:
         force_unlock=getattr(args, "force_unlock", False),
         lock_stale_seconds=getattr(args, "lock_stale_seconds", 6 * 60 * 60),
         workorder_pubkey=getattr(args, "workorder_pubkey", None),
+        workorder_ed25519_pubkey=getattr(args, "workorder_ed25519_pubkey", None),
         workspace=args.workspace,
         logger=logger,
     )
@@ -695,6 +871,7 @@ def _cmd_resume(args, logger: Logger) -> int:
         force_unlock=args.force_unlock,
         lock_stale_seconds=args.lock_stale_seconds,
         workorder_pubkey=getattr(args, "workorder_pubkey", None),
+        workorder_ed25519_pubkey=getattr(args, "workorder_ed25519_pubkey", None),
         workspace=args.workspace,
         logger=logger,
     )
@@ -773,6 +950,7 @@ def _cmd_publish(args, logger: Logger) -> int:
         auto_rebase=args.auto_rebase,
         update_existing=args.update_existing,
         workorder_pubkey=getattr(args, "workorder_pubkey", None),
+        workorder_ed25519_pubkey=getattr(args, "workorder_ed25519_pubkey", None),
         workspace=args.workspace,
         logger=logger,
     )
@@ -865,6 +1043,8 @@ def _cmd_pqc(args, logger: Logger) -> int:
             logger=logger,
             sign_key=getattr(args, "sign_key", None),
             sign_backend=getattr(args, "sign_backend", "auto"),
+            ed25519_key=getattr(args, "ed25519_key", None),
+            hedged=getattr(args, "hedged", False),
         )
     elif args.pqc_command == "selftest":
         report = pqc_backend.self_test(args.backend, quick=args.quick)
@@ -895,6 +1075,8 @@ def _cmd_pqc(args, logger: Logger) -> int:
             )
         logger.info(f"Default PQC backend: {default_backend}")
     elif args.pqc_command == "keygen":
+        if args.kdf != "scrypt" and not args.encrypt:
+            raise CivilizationError("--kdf requires --encrypt")
         report = pqc_ops.write_keypair(
             args.out,
             args.scheme,
@@ -902,14 +1084,36 @@ def _cmd_pqc(args, logger: Logger) -> int:
             name=args.name,
             hrp=args.hrp,
             overwrite=args.force,
+            encrypt=args.encrypt,
+            kdf=args.kdf,
         )
         logger.info(
             f"PQC keygen: {report['scheme']} with backend={report['backend']} "
             f"(public={report['public_key_size']} bytes, secret={report['secret_key_size']} bytes)"
         )
+        if report.get("encrypted"):
+            logger.info(f"  secret key file encrypted with {report.get('kdf')} + aes-256-gcm")
         logger.info(f"  public key: {report['public_key_path']}")
         logger.info(f"  secret key: {report['secret_key_path']} (keep private)")
         logger.info(f"  address   : {report['address']}")
+    elif args.pqc_command == "keygen-ed25519":
+        if args.kdf != "scrypt" and not args.encrypt:
+            raise CivilizationError("--kdf requires --encrypt")
+        report = pqc_ops.write_ed25519_keypair(
+            args.out,
+            name=args.name,
+            overwrite=args.force,
+            encrypt=args.encrypt,
+            kdf=args.kdf,
+        )
+        logger.info(
+            f"PQC keygen-ed25519: scheme=ed25519 backend={report['backend']} "
+            f"(public={report['public_key_size']} bytes, secret={report['secret_key_size']} bytes)"
+        )
+        if report.get("encrypted"):
+            logger.info(f"  secret key file encrypted with {report.get('kdf')} + aes-256-gcm")
+        logger.info(f"  public key: {report['public_key_path']}")
+        logger.info(f"  secret key: {report['secret_key_path']} (keep private)")
     elif args.pqc_command == "address":
         if args.decode:
             report = pqc_ops.decode_address_info(args.decode, hrp=args.hrp)
@@ -928,10 +1132,12 @@ def _cmd_pqc(args, logger: Logger) -> int:
             scheme=args.scheme,
             context=args.context,
             backend=args.backend,
+            hedged=getattr(args, "hedged", False),
         )
         logger.info(
             f"PQC signature: {report['scheme']} with backend={report['backend']} "
-            f"({report['signature_size']} bytes) -> {report['signature_path']}"
+            f"({report['signature_size']} bytes, hedged={report.get('hedged', False)}) -> "
+            f"{report['signature_path']}"
         )
     elif args.pqc_command == "verify":
         report = pqc_ops.verify_file(
@@ -960,10 +1166,11 @@ def _cmd_pqc(args, logger: Logger) -> int:
             aad=args.aad,
             backend=args.backend,
             aead=args.aead,
+            envelope_version=getattr(args, "envelope_version", "auto"),
         )
         logger.info(
-            f"PQC envelope: {report['scheme']} with backend={report['backend']} "
-            f"and aead={report['aead']} -> {report['output']}"
+            f"PQC envelope v{report.get('envelope_version', 1)}: {report['scheme']} "
+            f"with backend={report['backend']} and aead={report['aead']} -> {report['output']}"
         )
     elif args.pqc_command == "decrypt":
         report = pqc_ops.decrypt_file(
@@ -982,10 +1189,13 @@ def _cmd_pqc(args, logger: Logger) -> int:
             args.key,
             scheme=args.scheme,
             backend=args.backend,
+            ed25519_key_path=getattr(args, "ed25519_key", None),
+            hedged=getattr(args, "hedged", False),
         )
         logger.info(
             f"PQC Work Order signed: {report['scheme']} with backend={report['backend']} "
-            f"fingerprint={report['public_key_fingerprint']}"
+            f"fingerprint={report['public_key_fingerprint']} format={report.get('format')} "
+            f"hybrid={report.get('hybrid', False)}"
         )
     elif args.pqc_command == "verify-workorder":
         try:
@@ -994,6 +1204,7 @@ def _cmd_pqc(args, logger: Logger) -> int:
                 args.key,
                 scheme=args.scheme,
                 backend=args.backend,
+                ed25519_key_path=getattr(args, "ed25519_key", None) or None,
             )
         except PQCryptoError as exc:
             report = {
@@ -1301,7 +1512,13 @@ def main(argv: list[str] | None = None) -> int:
             logger.log_format = args.log_format
             if args.log_format == "json" and not args.json and logger.stream is sys.stdout:
                 logger.stream = sys.stderr
-        return handlers[args.command](args, logger)
+        policy = pqc_policy.policy_from_config(
+            (config_data.get("effective") or {}).get("pqc"),
+            require_native=bool(getattr(args, "require_native", False)),
+            allow_reference=bool(getattr(args, "allow_reference", False)),
+        )
+        with pqc_policy.policy_scope(policy):
+            return handlers[args.command](args, logger)
     except (CivilizationError, OSError, PQCryptoError) as exc:
         hint = suggest_next_action(exc)
         logger.error(str(exc), hint=hint, next_action=hint)

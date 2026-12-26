@@ -659,6 +659,8 @@ def draft_work_order(
     logger: Logger | None = None,
     sign_key: str | Path | None = None,
     sign_backend: str = "auto",
+    ed25519_key: str | Path | None = None,
+    hedged: bool = False,
 ) -> dict[str, Any]:
     """Scan *path*, plan migration, and write a buildable Work Order + context pack.
 
@@ -666,7 +668,9 @@ def draft_work_order(
     repository (under a `pqc/` subdirectory) and runs the PQC self-test as a
     verification command. When *sign_key* is provided, the generated Work Order
     (including SHA-256 digests of its `from` templates) is signed with ML-DSA and
-    can be enforced by Builder/Publisher via a trusted public key.
+    can be enforced by Builder/Publisher via a trusted public key.  Supplying
+    *ed25519_key* produces a hybrid v2 signature (ML-DSA + Ed25519); *hedged*
+    requests hedged ML-DSA signing.
     """
     root = Path(path).expanduser().resolve()
     if not root.exists():
@@ -764,19 +768,26 @@ def draft_work_order(
         render_context_pack(repo_name, scan_report, plan), encoding="utf-8", newline="\n"
     )
 
+    if ed25519_key and not sign_key:
+        raise CivilizationError("--ed25519-key requires --sign-key to sign the Work Order")
     signature_info = None
     if sign_key:
         from .pqc_ops import sign_workorder_file
 
         try:
             signature_info = sign_workorder_file(
-                draft_path, sign_key, backend=sign_backend
+                draft_path,
+                sign_key,
+                backend=sign_backend,
+                ed25519_key_path=ed25519_key,
+                hedged=hedged,
             )
         except ValueError as exc:
             raise CivilizationError(f"failed to sign PQC Work Order: {exc}") from exc
         logger.info(
             f"PQC Work Order signed with {signature_info['scheme']} "
-            f"(backend={signature_info['backend']}, fingerprint={signature_info['public_key_fingerprint']})"
+            f"(backend={signature_info['backend']}, fingerprint={signature_info['public_key_fingerprint']}, "
+            f"format={signature_info.get('format')}, hybrid={signature_info.get('hybrid', False)})"
         )
 
     report = {

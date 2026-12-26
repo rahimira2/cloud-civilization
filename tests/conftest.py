@@ -29,6 +29,8 @@ def isolated_memory_dir(tmp_path, monkeypatch):
         "CLOUD_CIVILIZATION_TELEGRAM_CHAT_ID",
         "CLOUD_CIVILIZATION_CONTAINER_ENGINE",
         "CLOUD_CIVILIZATION_WORKORDER_PUBKEY",
+        "CLOUD_CIVILIZATION_WORKORDER_ED25519_PUBKEY",
+        "CLOUD_CIVILIZATION_KEY_PASSPHRASE",
     ):
         monkeypatch.delenv(name, raising=False)
 

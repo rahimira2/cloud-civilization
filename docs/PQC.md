@@ -6,17 +6,21 @@ key, address, signature and authenticated-encryption operations.
 
 The package stays dependency-free (`dependencies = []`). The pure-Python implementations in
 `civilization/pqcrypto.py` are always available as the reference fallback, while optional native
-backends (`pqcrypto`/PQClean and `oqs`/liboqs) are used automatically when installed.
+backends (`pqcrypto`/PQClean and `oqs`/liboqs) are used automatically when installed. Optional
+`cryptography` enables AES-256-GCM, native X25519, encrypted key files (and Argon2id) and Ed25519
+hybrid Work Order signatures.
 
 > **Security notice**
 >
 > The bundled primitives in `civilization/pqcrypto.py` are **reference/prototype
 > implementations** written for auditability, tests, education and migration scaffolding. They
-> are **not constant-time**, have **not been independently audited**, and have **not been
-> validated against official NIST ACVP vectors**. Do **not** use them to protect real funds.
-> Optional native backends (`pqcrypto`, `oqs`) are not installed by default or in CI and are not
-> FIPS-validated merely by being installed. Production wallets, custodians and chains must use
-> reviewed libraries (liboqs, OpenSSL 3.5+, BoringSSL) or a vendor HSM/KMS with PQC support.
+> are **not constant-time**, have **not been independently audited**, and are **not FIPS
+> validated or ACVP-certified**. The test suite runs a small subset of NIST ACVP FIPS 203/204
+> known-answer vectors as regression checks (`tests/vectors/acvp_kat.json`); this is **not** full
+> ACVP/CAVP validation. Do **not** use the reference implementation to protect real funds.
+> Optional native backends (`pqcrypto`, `oqs`) are not FIPS-validated merely by being installed.
+> Production wallets, custodians and chains must use reviewed libraries (liboqs,
+> OpenSSL 3.5+, BoringSSL) or a vendor HSM/KMS with PQC support.
 
 ## Quick start
 
@@ -33,75 +37,148 @@ python -m civilization pqc plan <path> [--output plan.json] [--json]
 # 3) Real key, address, signature and envelope operations
 python -m civilization pqc keygen --scheme ml-dsa-65 --out keys --name wallet --json
 python -m civilization pqc address --key keys/wallet.public.json --json
-python -m civilization pqc sign --key keys/wallet.secret.json --input tx.bin --output tx.sig --context wallet --json
+python -m civilization pqc sign --key keys/wallet.secret.json --input tx.bin --output tx.sig --context wallet [--hedged] --json
 python -m civilization pqc verify --key keys/wallet.public.json --input tx.bin --signature tx.sig --context wallet --json
-python -m civilization pqc keygen --scheme hybrid-kem --out keys --name vault --json
+python -m civilization pqc keygen --scheme hybrid-kem-v2 --out keys --name vault --json
 python -m civilization pqc encrypt --key keys/vault.public.json --input secret.bin --output envelope.json --aad vault-1 --json
 python -m civilization pqc decrypt --key keys/vault.secret.json --input envelope.json --output secret.bin --aad vault-1 --json
 
+# 3b) Optional hardening: encrypted key files, Ed25519 keys, hybrid Work Orders
+set CLOUD_CIVILIZATION_KEY_PASSPHRASE=...        # POSIX: export ...
+python -m civilization pqc keygen --scheme ml-dsa-65 --out keys --name wallet --encrypt --kdf scrypt --json
+python -m civilization pqc keygen-ed25519 --out keys --name signer-ed --encrypt --json
+
 # 4) Generate and sign a buildable migration Work Order + context pack
-python -m civilization pqc draft <path> --sign-key keys/wallet.secret.json
-python -m civilization pqc verify-workorder workspace/<name>-pqc/workorder.json --key keys/wallet.public.json
-python -m civilization build workspace/<name>-pqc/workorder.json --dry-run --workorder-pubkey keys/wallet.public.json
+python -m civilization pqc draft <path> --sign-key keys/wallet.secret.json --ed25519-key keys/signer-ed.secret.json --hedged
+python -m civilization pqc verify-workorder workspace/<name>-pqc/workorder.json --key keys/wallet.public.json --ed25519-key keys/signer-ed.public.json
+python -m civilization build workspace/<name>-pqc/workorder.json --dry-run --workorder-pubkey keys/wallet.public.json --workorder-ed25519-pubkey keys/signer-ed.public.json
 ```
 
-`scan`, `plan`, `draft`, `fix`, `keygen`, `address`, `sign`, `verify`, `encrypt`, `decrypt`,
-`sign-workorder`, `verify-workorder`, `backend` and `selftest` accept `--json`. Errors and invalid
-verifications exit `1` and emit `{"status": "error" | "invalid", ...}` in JSON mode.
+`scan`, `plan`, `draft`, `fix`, `keygen`, `keygen-ed25519`, `address`, `sign`, `verify`, `encrypt`,
+`decrypt`, `sign-workorder`, `verify-workorder`, `backend` and `selftest` accept `--json`. Errors
+and invalid verifications exit `1` and emit `{"status": "error" | "invalid", ...}` in JSON mode.
+Global flags `--require-native` and `--allow-reference` override the `[pqc]` policy for a single
+invocation (see [PQC policy](#pqc-policy-and-hardening)).
 
 ## Backends (`civilization/pqc_backend.py`)
 
 | Backend | Source | Schemes | Notes |
 | :--- | :--- | :--- | :--- |
-| `reference` | `civilization/pqcrypto.py` | all (`ml-kem-768`, `hybrid-kem`, `ml-dsa-44/65/87`, `pq-ots`) | Always available; pure Python; not constant-time/audited |
-| `pqcrypto` | optional `pqcrypto` package (PQClean C code) | `ml-kem-768`, `hybrid-kem`, `ml-dsa-44/65/87` | Native keygen/encaps/sign; OS randomness |
-| `oqs` | optional `oqs` package (liboqs) | `ml-kem-768`, `hybrid-kem`, `ml-dsa-44/65/87` | Native; ML-DSA context requires adapter support |
+| `reference` | `civilization/pqcrypto.py` | all (`ml-kem-768`, `hybrid-kem`, `hybrid-kem-v2`, `ml-dsa-44/65/87`, `pq-ots`) | Always available; pure Python; not constant-time/audited |
+| `pqcrypto` | optional `pqcrypto` package (PQClean C code) | `ml-kem-768`, `hybrid-kem`, `hybrid-kem-v2`, `ml-dsa-44/65/87` | Native keygen/encaps/sign; OS randomness; ML-DSA signing is hedged |
+| `oqs` | optional `oqs` package (liboqs) | `ml-kem-768`, `hybrid-kem`, `hybrid-kem-v2`, `ml-dsa-44/65/87` | Native; ML-DSA context requires adapter support |
+
+Ed25519 is not a selectable backend scheme: the optional `cryptography` package provides
+`pqc_backend.ed25519_*` helpers used for hybrid Work Order signatures.
 
 Selection rules (`resolve_backend`):
 
-- `backend="auto"` tries `pqcrypto`, then `oqs`, then falls back to `reference`.
-- `backend="native"` requires `oqs` or `pqcrypto` and fails if neither is installed.
-- Explicit backend names must be available; otherwise an error lists the install hint.
+- `backend="auto"` tries permitted native backends (`pqcrypto`, then `oqs`), then falls back to
+  `reference` when policy allows it.
+- `backend="native"` requires a permitted installed native backend and fails otherwise.
+- Explicit backend names must be available and allowed by policy; otherwise an error lists the
+  install hint or policy reason.
 - ML-KEM-768 and ML-DSA-44/65/87 keys, ciphertexts and signatures are byte-compatible across
-  backends because they implement FIPS 203/204; cross-backend verification and decapsulation are
-  covered by tests when `pqcrypto` is installed.
-- Deterministic test seeds (`seed=...`), explicit hedged signing randomness (`rnd=...`) and
-  `deterministic=False` are reference-only and error if an explicit native backend is requested.
-  Native ML-DSA signing uses the library's randomized signing.
+  backends because they implement FIPS 203/204; `hybrid-kem` and `hybrid-kem-v2` share the same
+  key/ciphertext sizes and combine reference X25519 with the backend's ML-KEM-768.
+- Deterministic test seeds (`seed=...`) and explicit hedged signing randomness (`rnd=...`) are
+  reference-only and error if an explicit native backend is requested. Native ML-DSA signing is
+  always hedged with fresh randomness; the reference backend signs deterministically by default
+  and can be asked to hedge with `deterministic=False` (CLI `--hedged`). Reports record the actual
+  behavior (`hedged`, `deterministic`, `hedging_note`).
 - `pq-ots` is reference-only: `auto` resolves to `reference`, while explicit native backends
-  error.
+  error. It can be disabled with policy `allow_pq_ots = false`.
 
 Install optional extras when desired (never required for CI):
 
 ```bash
 python -m pip install -e ".[pqc]"      # pqcrypto (PQClean)
-python -m pip install -e ".[crypto]"   # cryptography: AES-256-GCM + native X25519
+python -m pip install -e ".[crypto]"   # cryptography: AES-256-GCM, X25519/Ed25519, encrypted keys
 ```
 
-`capabilities()` reports whether `cryptography` (AES-256-GCM and native X25519) and OpenSSL are
-available. X25519 uses `cryptography` when present and the reference implementation otherwise.
-Hybrid KEM combiner:
-`SHA3-256(b"cloud-civilization/hybrid-kem-v1" + x25519_shared_secret + ml_kem_shared_secret)`.
+The default CI test job remains dependency-free; a separate `native-pqc` CI job installs
+`.[dev,pqc,crypto]`, runs the ACVP KAT/differential tests and tolerates skipped optional-backend
+tests when packages are unavailable.
+
+`capabilities()` reports whether `cryptography` (AES-256-GCM, native X25519, Ed25519) and
+OpenSSL are available. X25519 uses `cryptography` when present and the reference implementation
+otherwise. Hybrid KEM combiners:
+
+- `hybrid-kem` (v1): `SHA3-256(b"cloud-civilization/hybrid-kem-v1" + x25519_shared_secret + ml_kem_shared_secret)`.
+- `hybrid-kem-v2`: `SHA3-256(b"cloud-civilization/hybrid-kem-v2" + x_shared + kem_shared + ephemeral_pub + mlkem_ct + recipient_x_pub + recipient_mlkem_pk)`, an X-Wing-style transcript-binding combiner. Both legs reject all-zero/weak X25519 shared secrets. Address version 7. ML-KEM decapsulation key layout follows FIPS 203: `dk_pke(1152) || ek(1184) || H(ek)(32) || z(32)`.
 
 `pqc selftest` checks the selected backend: sizes, round-trips, tamper rejection, context
-separation, reference interoperability, envelope round-trip/tamper rejection, and (for reference)
-the known-answer checks in `pqcrypto.self_test`. `doctor` runs the backend-aware quick self-test.
+separation, reference interoperability, hybrid-kem-v2 and envelope v2 round-trip/tamper rejection,
+hedged-signing sanity, and (for reference) the known-answer checks in `pqcrypto.self_test`.
+`doctor` runs the backend-aware quick self-test.
+
+## PQC policy and hardening
+
+`[pqc]` in `.civilization.toml` sets a fail-closed policy for PQC operations:
+
+```toml
+[pqc]
+require_native_backend = true       # never fall back to the pure-Python reference backend
+allowed_backends = ["pqcrypto"]     # subset of reference/pqcrypto/oqs (empty = all)
+require_signed_workorders = true    # Builder/Publisher require a trusted Work Order key
+allow_reference_dem = false         # require aes-256-gcm envelopes
+allow_pq_ots = false                # disable the one-time reference-only signature scheme
+```
+
+Defaults keep backward compatibility: `require_native_backend=false`,
+`allowed_backends=[]`, `require_signed_workorders=false`, `allow_reference_dem=true`,
+`allow_pq_ots=true`. `--require-native` and `--allow-reference` override the config for one
+invocation (`--allow-reference` re-enables reference even when the config disables it).
+Conflicting config (for example `require_native_backend = true` with no native backend in
+`allowed_backends`) is rejected when loading config. Library callers can use
+`pqc_policy.policy_scope({...})`; without an active scope the permissive defaults apply.
+
+Additional hardening in `pqc_ops`:
+
+- Strict bounded JSON parsing (duplicate keys, `NaN`/`Infinity` rejected; key/Work Order/envelope
+  file size limits) and strict base64/field validation with size limits.
+- Atomic writes via temporary file + replace; symlinks are rejected for key and signature file
+  writes, and existing key files are not overwritten unless `--force` is passed.
+- Secret key files may be encrypted (v2) with AES-256-GCM and a KDF-derived key. The passphrase
+  is read from `CLOUD_CIVILIZATION_KEY_PASSPHRASE` (or passed by library callers); never place it
+  on the command line. Windows ACL tightening and DPAPI helpers are best-effort; derived keys
+  and temporary secret buffers are zeroized best-effort only (Python cannot guarantee secure
+  memory wiping).
 
 ## Keys, addresses, signatures and envelopes (`civilization/pqc_ops.py`)
 
 ### Key files
 
-`pqc keygen --scheme <scheme> --out <dir> [--name <name>] [--backend auto] [--hrp pqc] [--force]`
+`pqc keygen --scheme <scheme> --out <dir> [--name <name>] [--backend auto] [--hrp pqc] [--force] [--encrypt] [--kdf scrypt|argon2id]`
 writes:
 
 - `<name>.public.json` (`kind: "public"`)
 - `<name>.secret.json` (`kind: "secret"`, best-effort mode `0600` on POSIX)
 
-Both use `"format": "cloud-civilization/pqc-key/v1"` with `scheme`, `backend`, base64
-`public_key` (and `secret_key` only in the secret file), versioned address, `address_hrp`,
+Unencrypted files use `"format": "cloud-civilization/pqc-key/v1"` with `scheme`, `backend`,
+base64 `public_key` (and `secret_key` only in the secret file), versioned address, `address_hrp`,
 SHA3-256 fingerprint (`sha3-256:<hex>`) and `created_at`. Loading a key validates base64, scheme,
 key sizes, fingerprint and address. Raw binary public/secret keys are also accepted when
 `--scheme` is supplied; raw keys must match the expected size.
+
+With `--encrypt` (or a library `passphrase`), the secret key file is written as
+`"format": "cloud-civilization/pqc-key/v2"`: there is no plaintext `secret_key` field; instead an
+`encryption` object stores `algorithm: "aes-256-gcm"`, `kdf` (`scrypt` or `argon2id`), `salt`,
+`nonce`, `params` and base64 `ciphertext`. The key is derived from the passphrase in
+`CLOUD_CIVILIZATION_KEY_PASSPHRASE` (never pass secrets on the command line) and the whole key
+metadata is authenticated as AAD. `scrypt` uses the standard library; `argon2id` requires a
+`cryptography`/`argon2-cffi` build that provides it. Wrong passphrases and tampered files fail
+closed with a single generic authentication error.
+
+`pqc keygen-ed25519 --out <dir> [--name ed25519] [--force] [--encrypt] [--kdf ...]` writes
+`cloud-civilization/ed25519-key/v1` (or encrypted `/v2`) key files with `scheme: "ed25519"`,
+`backend: "cryptography"` and base64 raw 32-byte keys. It requires the optional `cryptography`
+package and fails closed when unavailable. Ed25519 keys are used only for hybrid Work Order
+signatures.
+
+Public key files are always plain JSON. Writes are atomic (temporary file + replace, with `O_EXCL`
+for new files); symlink targets are rejected; existing key files are not overwritten without
+`--force`. This is local file protection, not a substitute for an HSM/KMS.
 
 ### Addresses
 
@@ -109,7 +186,7 @@ key sizes, fingerprint and address. Raw binary public/secret keys are also accep
 validates and decodes one. Address format:
 `<hrp>1<version byte><20-byte SHA3-256(public_key)><4-byte checksum>` (hex-encoded body).
 Scheme versions: `ml-dsa-44`=1, `ml-dsa-65`=2, `ml-dsa-87`=3, `ml-kem-768`=4, `hybrid-kem`=5,
-`pq-ots`=6. Custom human-readable prefixes are supported (`--hrp tpx` -> `tpx1...`).
+`pq-ots`=6, `hybrid-kem-v2`=7. Custom human-readable prefixes are supported (`--hrp tpx` -> `tpx1...`).
 
 ### Signatures
 
@@ -118,25 +195,53 @@ checks them with a public key. Supported schemes: `ml-dsa-44/65/87` (with option
 up to 255 bytes) and single-use `pq-ots` (no context). Verification returns exit `0` with
 `{"status": "ok", "valid": true}` on success and exit `1` with `{"status": "invalid",
 "valid": false}` for a wrong message/context/key; malformed inputs raise an error and exit `1`.
-Reference ML-DSA signing is deterministic by default; native signing uses library randomness.
+
+Reference ML-DSA signing is deterministic by default; pass `--hedged` (library `hedged=True` /
+`deterministic=False`) to request randomized hedged signing. Native ML-DSA signing is always
+hedged; reports honestly record `hedged`, `deterministic` and `hedging_note`. `--hedged` is also
+accepted by `pqc sign-workorder`, `pqc draft` and `pqc fix`.
 
 ### Authenticated envelopes
 
-`pqc encrypt` writes a JSON envelope (`version: 1`) to a KEM public key (`hybrid-kem` or
+`pqc encrypt` writes a JSON envelope to a KEM public key (`hybrid-kem-v2`, `hybrid-kem` or
 `ml-kem-768`); `pqc decrypt` authenticates and decrypts it with the matching secret key.
+Envelope v1 remains supported for backward compatibility; envelope v2 adds transcript binding.
 
+- `--envelope-version auto` (default) chooses **v2 for `hybrid-kem-v2`** and **v1 otherwise**.
+  `--envelope-version 1|2` forces a version (library `envelope_version=1|2`).
 - `aead="auto"` (default) chooses `aes-256-gcm` when `cryptography` is available, otherwise
-  `reference-dem`.
-- `aes-256-gcm`: HKDF-SHA256 derives a 32-byte key from the KEM shared secret; a random 12-byte
-  nonce and AES-256-GCM ciphertext are stored (`kdf`, `nonce`, `ciphertext`).
+  `reference-dem` (subject to policy `allow_reference_dem`).
+- `aes-256-gcm`: HKDF-SHA256 derives a 32-byte key; a random 12-byte nonce and AES-256-GCM
+  ciphertext are stored (`kdf`, `nonce`, `ciphertext`).
 - `reference-dem`: `pqcrypto.seal` (SHAKE256 keystream + HMAC-SHA3-256 tag) stored in `sealed`.
   This is a reference construction, not a standardized AEAD.
-- The associated data binds the envelope prefix, `version`, `scheme`, `backend`, `aead`,
-  `kem_ciphertext`, and user-supplied `--aad`. Tampering with any field or using the wrong AAD or
-  key fails authentication.
+
+**Envelope v1** stores `version: 1`, `scheme`, `backend`, `aead`, `kem_ciphertext` and either
+AES-GCM fields or `sealed`. AAD binds the envelope prefix, `version`, `scheme`, `backend`, `aead`,
+`kem_ciphertext`, and user-supplied `--aad`; decryption derives the key via HKDF-SHA256 with info
+`cloud-civilization/pqc-envelope-v1` (AES-GCM) or uses the KEM shared secret directly
+(`reference-dem`).
+
+**Envelope v2** stores `version: 2`, `scheme`, `backend`, `aead`, `kdf` (`hkdf-sha256` or
+`reference-dem`), `kem_ciphertext`, `ephemeral_public_key` (present for hybrid schemes and
+required to equal the first 32 bytes of `kem_ciphertext`), `recipient_key_fingerprint`
+(`sha3-256:...` of the recipient public key) and `transcript_hash` (base64 SHA3-256 of the
+length-prefixed v2 transcript: version, scheme, backend, aead, kdf, fingerprint, ephemeral public
+key and KEM ciphertext). Encryption derives an envelope secret
+`SHA3-256(b"cloud-civilization/pqc-envelope-v2/key" + shared_secret + transcript_hash)` and
+seals that secret for `reference-dem`, or uses HKDF-SHA256 with `salt = transcript_hash` and
+info `cloud-civilization/pqc-envelope-v2/kdf` for AES-256-GCM. AAD is
+`b"cloud-civilization/pqc-envelope-v2/aad\0" + transcript_hash + b"\0" + user_aad`.
+Decryption recomputes and validates the transcript hash, checks the recipient fingerprint by
+deriving the public key from the secret key, and rejects mismatched/omitted `ephemeral_public_key`
+or metadata before decryption.
+
 - Decryption selects the backend from `--backend`/`auto` (ignoring the untrusted `backend` label
-  for crypto selection), while still authenticating that label via AAD. Keys and ciphertexts are
-  interoperable across backends.
+  for crypto selection) while still authenticating that label via the transcript/AAD. Keys and
+  ciphertexts are interoperable across backends.
+- Tampering with any field, using the wrong AAD/key or a tampered ciphertext fails
+  authentication; `--envelope-version` only affects encryption, decryption auto-detects
+  `version`.
 
 ## Scanner
 
@@ -217,8 +322,9 @@ still apply, and nothing is published automatically.
 
 ### Signing Work Orders
 
-`pqc draft --sign-key <secret-key.json> [--sign-backend auto]`, or later
-`pqc sign-workorder <workorder.json> --key <secret-key.json>`, attaches:
+`pqc draft --sign-key <secret-key.json> [--sign-backend auto] [--hedged]`, or later
+`pqc sign-workorder <workorder.json> --key <secret-key.json> [--hedged]`, attaches a legacy
+ML-DSA-only signature:
 
 ```json
 "signature": {
@@ -232,25 +338,63 @@ still apply, and nothing is published automatically.
 }
 ```
 
+For hybrid post-quantum + classical signatures, generate an Ed25519 key with
+`pqc keygen-ed25519` and pass `--ed25519-key <ed25519-secret.json>` to `pqc draft`,
+`pqc fix` or `pqc sign-workorder` (requires optional `cryptography`). The stored signature uses
+`format: "cloud-civilization/workorder-signature/v2"`: the top-level fields stay the same as v1
+(ML-DSA component) and a nested `ed25519` object is added:
+
+```json
+"ed25519": {
+  "algorithm": "ed25519",
+  "backend": "cryptography",
+  "context": "cloud-civilization/workorder/ed25519/v1",
+  "public_key_fingerprint": "sha3-256:...",
+  "value": "<base64 signature>"
+}
+```
+
 The signature covers `SHA-256` of canonical JSON (sorted keys, compact separators) containing
 `format: "cloud-civilization/workorder-signing/v1"`, the Work Order with `signature` removed, and
 `from_digests` mapping every `from` template path to the SHA-256 of its current bytes. Signing
 therefore binds both the Work Order fields and the template contents. Only ML-DSA-44/65/87 keys
-are accepted for Work Orders; `pq-ots` is rejected because it is one-time and reference-only.
+are accepted for Work Orders; `pq-ots` is rejected because it is one-time and reference-only. The
+ML-DSA component signs the digest with context `cloud-civilization/workorder/v1`; the Ed25519
+component signs `cloud-civilization/workorder/ed25519/v1 + b"\0" + digest`. Without
+`--ed25519-key`, signing keeps producing the backward-compatible v1 format. Passing a passphrase-
+encrypted Ed25519 key uses `CLOUD_CIVILIZATION_KEY_PASSPHRASE`.
 
 Verification:
 
 ```bash
+# ML-DSA only (v1) or auto-detect Ed25519 public key files passed via --key
 python -m civilization pqc verify-workorder workorder.json --key trusted.public.json --json
+
+# Hybrid v2: repeatable ML-DSA and Ed25519 keys support key rotation
+python -m civilization pqc verify-workorder workorder.json \
+  --key old-ml-dsa.public.json --key new-ml-dsa.public.json \
+  --ed25519-key old-ed.public.json --ed25519-key new-ed.public.json --json
 ```
 
-`build`, `orchestrate`, `resume`/`retry` and `publish` accept `--workorder-pubkey <public.json>`
-or the environment variable `CLOUD_CIVILIZATION_WORKORDER_PUBKEY`. When a trust anchor is
-configured, the Work Order must be signed by that key (matching scheme and fingerprint) and the
-signature must verify over the current Work Order and templates; otherwise the command fails
-closed before mutating the repository or pushing. Without a trust anchor, signed Work Orders are
-accepted but recorded as `unverified` in Builder/Publisher reports; unsigned Work Orders behave
-as before. Signing never bypasses Builder, Reviewer or the human approval gate.
+`--key` and `--ed25519-key` are repeatable; Ed25519 public key files are also auto-detected when
+passed to `--key`. A v2 signature fails closed unless at least one trusted ML-DSA key and one
+trusted Ed25519 key are configured; both components must verify over the same digest (rotation
+succeeds when any trusted ML-DSA key and any trusted Ed25519 key validate). v1 signatures are
+rejected when Ed25519 trust keys are configured (`require_hybrid` is inferred from their presence)
+so a downgrade to ML-DSA-only cannot silently bypass hybrid verification. v1 error messages are
+preserved for existing automation.
+
+`build`, `orchestrate`, `resume`/`retry` and `publish` accept repeatable
+`--workorder-pubkey <public.json>` and `--workorder-ed25519-pubkey <public.json>` flags, or the
+environment variables `CLOUD_CIVILIZATION_WORKORDER_PUBKEY` and
+`CLOUD_CIVILIZATION_WORKORDER_ED25519_PUBKEY` (multiple paths separated by the platform path
+separator, `os.pathsep`; explicit flags take precedence). When a trust anchor is configured, the
+Work Order must be signed by a trusted key and the signature must verify over the current Work
+Order and templates; otherwise the command fails closed before mutating the repository or
+pushing. Without a trust anchor, signed Work Orders are accepted but recorded as `unverified` in
+Builder/Publisher reports; unsigned Work Orders behave as before. Policy
+`[pqc] require_signed_workorders = true` makes a trust anchor mandatory in Builder/Publisher even
+when no key flag is passed. Signing never bypasses Builder, Reviewer or the human approval gate.
 
 ## Reference toolkit (`civilization/pqcrypto.py`)
 
@@ -261,6 +405,7 @@ as before. Signing never bypasses Builder, Reviewer or the human approval gate.
 | `ml-dsa-65` | FIPS 204 | 1952 B | 4032 B | 3309 B signature |
 | `ml-dsa-87` | FIPS 204 | 2592 B | 4896 B | 4627 B signature |
 | `hybrid-kem` | X25519 (RFC 7748) + ML-KEM-768 | 1216 B | 2432 B | 1120 B ciphertext, 32 B shared secret |
+| `hybrid-kem-v2` | X25519 + ML-KEM-768 (X-Wing-style transcript combiner) | 1216 B | 2432 B | 1120 B ciphertext, 32 B shared secret |
 | `pq-ots` | WOTS+-style hash-based OTS (Keccak-256) | 32 B | 32 B | 2144 B signature |
 
 API highlights:
@@ -328,8 +473,10 @@ keys.
   the selected backend plus native backend availability.
 - **Draft assistant**: when PQC artifacts exist, `draft` adds a "Post-quantum cryptography"
   section to the context pack and `context["pqc"]` (`scan`/`plan`) to the draft Work Order.
-- **Builder/Publisher**: optional Work Order ML-DSA signature verification when a trusted public
-  key is configured; status is recorded in `workorder_signature` in reports.
+- **Builder/Publisher**: optional Work Order ML-DSA (v1) or hybrid ML-DSA + Ed25519 (v2)
+  signature verification with single or rotated trust anchors, enforced fail-closed when
+  configured (`--workorder-pubkey` / `--workorder-ed25519-pubkey`, env vars, or policy
+  `require_signed_workorders`); status is recorded in `workorder_signature` in reports.
 
 ## Production guidance
 
@@ -339,7 +486,8 @@ keys.
    liboqs/oqs-python) and confirm with `pqc backend` / `pqc selftest`. The reference fallback is
    for dependency-free environments and tests.
 3. **Transition hybrid**: keep classical signatures/key exchange alongside PQC during migration
-   (e.g. dual signatures; TLS 1.3 hybrid KEM such as `X25519Kyber768Draft00`).
+   (e.g. hybrid ML-DSA + Ed25519 Work Order signatures, `hybrid-kem-v2` envelopes; TLS 1.3 hybrid
+   KEM such as `X25519MLKEM768`, retiring older `X25519Kyber768Draft00`).
 4. **Use audited implementations**: liboqs, OpenSSL 3.5+, BoringSSL, or a vendor HSM/KMS with
    FIPS 203/204 support for real funds.
 5. **Wallets**: derive versioned PQ addresses from ML-DSA-65 keys; keep seed/backup formats
@@ -350,29 +498,40 @@ keys.
 7. **Smart contracts**: `ecrecover`/`ecadd`/`ecmul` rely on secp256k1 precompiles; move signature
    verification off-chain to ML-DSA-65 or gate a PQC-compatible verifier behind a new precompile
    or contract.
-8. **Sign Work Orders** in production (`pqc draft --sign-key` / `pqc sign-workorder`) and enforce
-   a trust anchor (`--workorder-pubkey` or `CLOUD_CIVILIZATION_WORKORDER_PUBKEY`) on `build`,
-   `orchestrate`, `resume`/`retry` and `publish`.
+8. **Sign Work Orders** in production (`pqc draft --sign-key` / `pqc sign-workorder`, preferably
+   hybrid `--ed25519-key` + `--hedged`) and enforce trust anchor(s)
+   (`--workorder-pubkey` / `--workorder-ed25519-pubkey` or
+   `CLOUD_CIVILIZATION_WORKORDER_PUBKEY` / `CLOUD_CIVILIZATION_WORKORDER_ED25519_PUBKEY`, or
+   `[pqc] require_signed_workorders = true`) on `build`, `orchestrate`, `resume`/`retry` and
+   `publish`.
 9. **Test** round-trip, tamper rejection, context separation, determinism/hedging and migration
    rollback before mainnet.
 
 ## Honest limitations
 
-- Pure-Python reference code: not constant-time, not audited, not NIST ACVP-validated.
-- Native backends are optional and absent in CI/default installs; `oqs` is not installed in the
-  reference CI environment (its adapter is covered with a fake module in tests). Native libraries
-  are not automatically FIPS-validated.
-- Native ML-DSA signing is randomized; deterministic signing and test seeds are reference-only.
+- Pure-Python reference code: not constant-time, not audited, not FIPS or ACVP certified. The
+  repository runs a small ACVP FIPS 203/204 known-answer vector subset for regression testing;
+  that is not full ACVP/CAVP validation.
+- Native backends are optional and absent from the default dependency-free CI job; a separate
+  `native-pqc` CI job installs them and runs interoperability tests when available. `oqs` is not
+  installed in the reference CI environment (its adapter is covered with a fake module in tests).
+  Native libraries are not automatically FIPS-validated.
+- Native ML-DSA signing is always hedged (randomized); reference signing is deterministic by
+  default and hedged only when requested. Test seeds and explicit signing randomness are
+  reference-only.
 - `pq-ots` is one-time only and reference-only; reusing a secret key leaks the ability to forge
   signatures. Work Orders reject `pq-ots`.
 - `seal`/`open_sealed` and the `reference-dem` envelope are reference constructions, not
-  standardized AEADs.
-- Key files are plain JSON; file permissions are best-effort and not a substitute for an HSM/KMS
-  or OS key store.
+  standardized AEADs. Encrypted key files rely on optional `cryptography` and on passphrase
+  quality; best-effort zeroization and OS ACL/DPAPI helpers cannot guarantee memory or disk
+  secrecy. Prefer an HSM/KMS or OS key store.
+- Default policy is backward compatible and permissive; production deployments should enable
+  `require_native_backend` (or an `allowed_backends` restriction), `allow_reference_dem = false`,
+  `require_signed_workorders = true` and consider `allow_pq_ots = false`.
 - The scanner is regex-based; it skips binaries/build/vendor directories and can miss custom or
   manifest-only crypto and can flag documentation/comments.
 - PQC artifacts are advisory and never bypass the Builder, Reviewer or human approval gates.
-  Work Order signature enforcement is opt-in via a trust anchor; without one, signatures are
-  reported as unverified.
+  Work Order signature enforcement is opt-in via a trust anchor or policy; without either,
+  signatures are reported as unverified.
 - Full `pqc selftest` on the reference backend takes a few seconds because ML-DSA-65/87 and
   ML-KEM-768 are pure Python; `--quick` is used by `doctor` to stay fast.

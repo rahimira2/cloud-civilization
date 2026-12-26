@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Any
 
-from . import memory, notify, report
+from . import memory, notify, pqc_ops, pqc_policy, report
 from .common import (
     ROOT,
     CivilizationError,
@@ -51,6 +52,16 @@ def _run_stage(cmd: list[str], timeout: int = 1800) -> dict:
     }
 
 
+def _pqc_policy_flags() -> list[str]:
+    """Propagate effective PQC policy overrides to child CLI processes."""
+    policy = pqc_policy.current_policy()
+    if policy["require_native_backend"]:
+        return ["--require-native"]
+    if pqc_policy.reference_allowed(policy):
+        return ["--allow-reference"]
+    return []
+
+
 def _last_stage(previous: dict | None, name: str) -> dict | None:
     if not isinstance(previous, dict):
         return None
@@ -85,7 +96,8 @@ def orchestrate(
     resume: bool = False,
     force_unlock: bool = False,
     lock_stale_seconds: int = DEFAULT_STALE_SECONDS,
-    workorder_pubkey: str | None = None,
+    workorder_pubkey: Any = None,
+    workorder_ed25519_pubkey: Any = None,
     workspace=None,
     logger: Logger | None = None,
 ) -> tuple[int, dict]:
@@ -115,6 +127,7 @@ def orchestrate(
             container_engine=container_engine,
             resume=resume,
             workorder_pubkey=workorder_pubkey,
+            workorder_ed25519_pubkey=workorder_ed25519_pubkey,
             workspace=workspace,
             logger=logger,
         )
@@ -134,7 +147,8 @@ def resume(
     container_engine: str | None = None,
     force_unlock: bool = False,
     lock_stale_seconds: int = DEFAULT_STALE_SECONDS,
-    workorder_pubkey: str | None = None,
+    workorder_pubkey: Any = None,
+    workorder_ed25519_pubkey: Any = None,
     workspace=None,
     logger: Logger | None = None,
 ) -> tuple[int, dict]:
@@ -153,6 +167,7 @@ def resume(
         force_unlock=force_unlock,
         lock_stale_seconds=lock_stale_seconds,
         workorder_pubkey=workorder_pubkey,
+        workorder_ed25519_pubkey=workorder_ed25519_pubkey,
         workspace=workspace,
         logger=logger,
     )
@@ -171,7 +186,8 @@ def _orchestrate_locked(
     container_image: str | None,
     container_engine: str | None,
     resume: bool,
-    workorder_pubkey: str | None,
+    workorder_pubkey: Any,
+    workorder_ed25519_pubkey: Any,
     workspace: Path,
     logger: Logger,
 ) -> tuple[int, dict]:
@@ -369,8 +385,11 @@ def _orchestrate_locked(
                 build_cmd += ["--container-engine", str(effective_engine)]
         for name in allowed_extra:
             build_cmd += ["--allow-command", name]
-        if workorder_pubkey:
-            build_cmd += ["--workorder-pubkey", str(workorder_pubkey)]
+        for key_path in pqc_ops.resolve_trusted_pubkeys(workorder_pubkey):
+            build_cmd += ["--workorder-pubkey", str(key_path)]
+        for key_path in pqc_ops.resolve_trusted_ed25519_pubkeys(workorder_ed25519_pubkey):
+            build_cmd += ["--workorder-ed25519-pubkey", str(key_path)]
+        build_cmd += _pqc_policy_flags()
         result = _run_stage(build_cmd)
         build_report = read_json(workspace / f"{repo_name}-build-report.json") or {}
         build_status = build_report.get("status") if isinstance(build_report, dict) else None
@@ -445,6 +464,7 @@ def _orchestrate_locked(
             review_cmd += ["--allow-command", name]
         for command in order.get("commands", []):
             review_cmd += ["--test-command", command]
+        review_cmd += _pqc_policy_flags()
         result = _run_stage(review_cmd)
         review_report = read_json(workspace / f"{repo_name}-review-report.json") or {}
         verdict = review_report.get("verdict") if isinstance(review_report, dict) else None
