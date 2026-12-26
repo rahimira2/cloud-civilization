@@ -883,9 +883,10 @@ def test_hedged_signing_reference_native_and_draft(tmp_path, monkeypatch):
     target = tmp_path / "draft-target"
     target.mkdir()
     (target / "app.py").write_text('CURVE = "secp256k1"\n', encoding="utf-8")
+    draft_output = tmp_path / "draft" / "workorder.json"
     draft = pqc.draft_work_order(
         target,
-        output=tmp_path / "draft" / "workorder.json",
+        output=draft_output,
         logger=quiet_logger("PQC"),
         sign_key=key["secret_key_path"],
         sign_backend="reference",
@@ -895,7 +896,7 @@ def test_hedged_signing_reference_native_and_draft(tmp_path, monkeypatch):
     assert draft["signature"]["hedged"] is True
     assert (
         pqc_ops.verify_workorder_file(
-            Path(draft["work_order"]), key["public_key_path"], backend="reference"
+            draft_output, key["public_key_path"], backend="reference"
         )["status"]
         == "verified"
     )

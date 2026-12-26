@@ -21,6 +21,8 @@ from civilization.common import CivilizationError, Logger, write_json
 from civilization.pqcrypto import PQCryptoError
 from civilization.workorder import load_work_order
 
+CRYPTOGRAPHY_AVAILABLE = pqc_backend.capabilities().get("cryptography", False)
+
 
 def quiet_logger(prefix: str = "TEST") -> Logger:
     return Logger(prefix=prefix, stream=io.StringIO())
@@ -218,6 +220,9 @@ def test_policy_enforcement_for_backends_ots_and_envelopes(monkeypatch):
             )
 
 
+@pytest.mark.skipif(
+    not CRYPTOGRAPHY_AVAILABLE, reason="optional cryptography package is not installed"
+)
 def test_encrypted_key_files_v2_roundtrip_and_tamper(tmp_path, monkeypatch):
     keys_dir = tmp_path / "keys"
     report = pqc_ops.write_keypair(
@@ -670,7 +675,7 @@ def test_strict_key_parsing_size_limits_and_atomic_writes(tmp_path):
         )
 
 
-def test_cli_pqc_policy_flags_and_encrypted_keygen(tmp_path, monkeypatch, capsys):
+def test_cli_pqc_policy_flags(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(pqc_backend, "_probe_backend", unavailable_native)
     code = cli.main(["pqc", "backend", "--require-native", "--json"])
     assert code == 1
@@ -705,6 +710,11 @@ def test_cli_pqc_policy_flags_and_encrypted_keygen(tmp_path, monkeypatch, capsys
     assert payload["default_backend"] == "reference"
     (tmp_path / ".civilization.toml").unlink()
 
+
+@pytest.mark.skipif(
+    not CRYPTOGRAPHY_AVAILABLE, reason="optional cryptography package is not installed"
+)
+def test_cli_pqc_encrypted_keygen(tmp_path, monkeypatch, capsys):
     key_dir = tmp_path / "cli-encrypted"
     message = tmp_path / "cli-message.txt"
     message.write_text("hello encrypted keys", encoding="utf-8")
