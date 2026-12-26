@@ -20,12 +20,14 @@ candidate to review with the project maintainers, and prefer audited libraries
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .common import CivilizationError, Logger, now, relpath, resolve_workspace, write_json
 
 SKIP_DIRS = {
@@ -47,7 +49,8 @@ SKIP_EXT = {
 # this set.
 QUANTUM_BROKEN = {
     "rsa", "ecdsa", "ed25519", "secp256k1", "ecdh", "dh",
-    "bip32", "bip39", "ecrecover", "ecadd", "ecmul", "jwt", "tls", "custodial",
+    "bip32", "bip39", "ecrecover", "ecadd", "ecmul", "jwt", "tls", "tls-legacy",
+    "ssh", "custodial",
 }
 
 SCHEME_TO_REPLACEMENT = {
@@ -63,7 +66,13 @@ SCHEME_TO_REPLACEMENT = {
     "ecadd": "ml-dsa-65",
     "ecmul": "ml-dsa-65",
     "jwt": "ml-dsa-65 (post-quantum JWT or hybrid JOSE)",
-    "tls": "hybrid-kem (TLS 1.3 hybrid KEM, e.g. X25519Kyber768Draft00)",
+    "tls": "hybrid-kem-v2 (TLS 1.3 hybrid KEM, e.g. X25519MLKEM768)",
+    "tls-legacy": "TLS 1.3 with X25519MLKEM768 hybrid key exchange",
+    "ssh": "ML-DSA-65 host keys + mlkem768x25519-sha256 KEX",
+    "obsolete-hybrid": "X25519MLKEM768",
+    "kyber-draft": "ML-KEM-768 (FIPS 203) / hybrid-kem-v2",
+    "dilithium-draft": "ML-DSA-65 (FIPS 204)",
+    "crypto-dependency": "review/upgrade dependency for PQC support (ML-KEM-768, ML-DSA-65, X25519MLKEM768)",
     "custodial": "hybrid-kem key wrap + HSM/KMS with PQC support",
 }
 
@@ -73,13 +82,20 @@ DEFAULT_PRIORITY = {
     "ed25519": "critical",
     "rsa": "high",
     "ecdh": "high",
+    "dh": "high",
     "bip32": "high",
     "bip39": "high",
     "ecrecover": "high",
+    "tls-legacy": "high",
+    "ssh": "high",
     "ecadd": "medium",
     "ecmul": "medium",
     "jwt": "medium",
     "tls": "low",
+    "obsolete-hybrid": "medium",
+    "kyber-draft": "medium",
+    "dilithium-draft": "medium",
+    "crypto-dependency": "medium",
     "custodial": "high",
 }
 
@@ -230,9 +246,126 @@ _RULES: list[tuple[str, re.Pattern[str], str, str, str, str, str, str]] = [
         "tls",
         "low",
         "medium",
-        "Use TLS 1.3 with a hybrid KEM (X25519Kyber768Draft00) for transport; "
-        "this protects key exchange but not on-chain signatures.",
-        "hybrid-kem (TLS 1.3 hybrid KEM, e.g. X25519Kyber768Draft00)",
+        "Use TLS 1.3 with the standardized X25519MLKEM768 hybrid key exchange "
+        "(retire draft groups such as X25519Kyber768Draft00); TLS protects "
+        "transport only, not on-chain or application signatures.",
+        "hybrid-kem-v2 (TLS 1.3 hybrid KEM, e.g. X25519MLKEM768)",
+    ),
+]
+
+
+# ---------------------------------------------------------------------------
+# File/context-aware detectors: dependency manifests, TLS/JWT/SSH configs and
+# obsolete draft PQC names. These complement the line regex rules above.
+# ---------------------------------------------------------------------------
+
+_MANIFEST_FILES = {
+    "package.json", "requirements.txt", "requirements-dev.txt", "pyproject.toml",
+    "setup.py", "setup.cfg", "pipfile", "cargo.toml", "go.mod", "gemfile",
+    "composer.json", "pom.xml", "build.gradle", "build.gradle.kts", "pubspec.yaml",
+    "vcpkg.json", "conanfile.txt", "conanfile.py",
+}
+
+
+def _package_pattern(name: str) -> re.Pattern[str]:
+    escaped = re.escape(name)
+    return re.compile(rf"(?i)(?<![A-Za-z0-9_.@/-]){escaped}(?![A-Za-z0-9_-])")
+
+
+_MANIFEST_PACKAGE_SPECS: list[tuple[str, str]] = [
+    ("golang.org/x/crypto", "crypto-dependency"),
+    ("pycryptodomex", "crypto-dependency"),
+    ("pycryptodome", "crypto-dependency"),
+    ("nimbus-jose-jwt", "jwt"),
+    ("python-jose", "jwt"),
+    ("jsonwebtoken", "jwt"),
+    ("ed25519-dalek", "ed25519"),
+    ("bouncycastle", "crypto-dependency"),
+    ("cryptography", "crypto-dependency"),
+    ("pyopenssl", "crypto-dependency"),
+    ("node-forge", "crypto-dependency"),
+    ("crypto-js", "crypto-dependency"),
+    ("native-tls", "crypto-dependency"),
+    ("secp256k1", "secp256k1"),
+    ("jwcrypto", "jwt"),
+    ("joserfc", "jwt"),
+    ("authlib", "jwt"),
+    ("libsodium", "ed25519"),
+    ("tweetnacl", "ed25519"),
+    ("pynacl", "ed25519"),
+    ("elliptic", "ecdsa"),
+    ("ed25519", "ed25519"),
+    ("pyjwt", "jwt"),
+    ("openssl", "crypto-dependency"),
+    ("rustls", "crypto-dependency"),
+    ("bcprov", "crypto-dependency"),
+    ("ring", "crypto-dependency"),
+    ("jose", "jwt"),
+    ("rsa", "rsa"),
+    ("ecdsa", "ecdsa"),
+]
+
+_MANIFEST_PACKAGES: list[tuple[str, re.Pattern[str], str]] = [
+    (token, _package_pattern(token), scheme)
+    for token, scheme in _MANIFEST_PACKAGE_SPECS
+]
+
+_MANIFEST_RECOMMENDATIONS = {
+    "rsa": "Replace RSA dependency usage with ML-DSA-65 (FIPS 204) signatures and ML-KEM-768 (FIPS 203) key establishment.",
+    "ecdsa": "Migrate elliptic-curve signing from this dependency to ML-DSA-65; keep hybrid signatures during transition.",
+    "secp256k1": "Migrate secp256k1 dependency usage to ML-DSA-65 addresses/signatures or a hybrid scheme.",
+    "ed25519": "Migrate Ed25519 dependency usage to ML-DSA-65 (FIPS 204) or hybrid signatures.",
+    "jwt": "Migrate JWT/JOSE signing to ML-DSA-65 or a hybrid construction; audit dependency PQC support.",
+    "crypto-dependency": "Inventory this crypto dependency and plan upgrades to versions/APIs with ML-KEM-768, ML-DSA-65 or hybrid TLS support.",
+}
+
+_MANIFEST_SEVERITY = {
+    "rsa": "high",
+    "ecdsa": "critical",
+    "secp256k1": "critical",
+    "ed25519": "critical",
+    "jwt": "medium",
+    "crypto-dependency": "medium",
+}
+
+_TLS_LEGACY_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9])"
+    r"(?:TLSv?1\.[01]\b|TLS[ _-]?1\.[01]\b|TLSv1(?![._0-9])|SSLv[23]\b"
+    r"|PROTOCOL_TLSv1(?:_1)?\b)"
+)
+
+_JWT_CONFIG_RE = re.compile(
+    r"""(?i)["']?(?:alg|algorithm)["']?\s*[:=]\s*["']?"""
+    r"""(RS(?:256|384|512)|ES(?:256|384|512)|PS(?:256|384|512)|EdDSA)\b"""
+)
+
+_SSH_RE = re.compile(
+    r"(?i)(?:ssh-dss|ssh_host_dsa_key|ssh_host_rsa_key|id_dsa|id_rsa"
+    r"|diffie-hellman-group\S*|curve25519-sha256|ssh-rsa-cert\S*|ssh-dss-cert\S*"
+    r"|ssh-rsa\b|rsa-sha2-\d+)"
+)
+
+_OBSOLETE_RULES: list[tuple[str, re.Pattern[str], str, str, str]] = [
+    (
+        "obsolete_hybrid_draft",
+        re.compile(r"(?i)(?<![A-Za-z0-9])X25519Kyber768(?:Draft00)?\b"),
+        "obsolete-hybrid",
+        "Replace the obsolete X25519Kyber768Draft00 group with the standardized X25519MLKEM768 hybrid TLS 1.3 group.",
+        "X25519MLKEM768",
+    ),
+    (
+        "kyber_draft",
+        re.compile(r"(?i)(?<![A-Za-z0-9])Kyber(?:512|768|1024)\b"),
+        "kyber-draft",
+        "Replace draft Kyber naming/usage with standardized ML-KEM-768 (FIPS 203) or hybrid-kem-v2.",
+        "ML-KEM-768 (FIPS 203) / hybrid-kem-v2",
+    ),
+    (
+        "dilithium_draft",
+        re.compile(r"(?i)(?<![A-Za-z0-9])Dilithium[2345]?\b"),
+        "dilithium-draft",
+        "Replace draft Dilithium naming/usage with standardized ML-DSA-65 (FIPS 204).",
+        "ML-DSA-65 (FIPS 204)",
     ),
 ]
 
@@ -250,6 +383,7 @@ class PQCFinding:
     migration_target: str
     code: str
     rule: str
+    detail: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -264,6 +398,7 @@ class PQCFinding:
             "migration_target": self.migration_target,
             "code": self.code,
             "rule": self.rule,
+            "detail": self.detail,
             "quantum_broken": self.scheme in QUANTUM_BROKEN,
         }
 
@@ -315,28 +450,173 @@ def scan_path(path: str | Path, logger: Logger | None = None) -> dict[str, Any]:
     logger = logger or Logger(prefix="PQC")
     findings: list[PQCFinding] = []
     files_scanned = 0
+    manifest_packages: set[str] = set()
 
-    for _file_path, rel, text in _iter_code_files(root):
+    for file_path, rel, text in _iter_code_files(root):
         files_scanned += 1
+        is_manifest = file_path.name.lower() in _MANIFEST_FILES
         for lineno, line in enumerate(text.splitlines(), 1):
+            code = line.strip()
+            line_schemes: set[str] = set()
+
+            # SSH config/key algorithm references take precedence over generic
+            # token rules on the same span (e.g. "ssh-rsa" is an SSH finding).
+            ssh_match = _SSH_RE.search(line)
+            if ssh_match:
+                line_schemes.add("ssh")
+                findings.append(
+                    PQCFinding(
+                        file=rel,
+                        line=lineno,
+                        scheme="ssh",
+                        category="protocol",
+                        severity="high",
+                        quantum_risk="high",
+                        message=f"ssh_config detected on line {lineno}: {code[:120]}",
+                        recommendation=(
+                            "Migrate SSH host/user keys to ML-DSA-65 and key exchange to "
+                            "mlkem768x25519-sha256; remove ssh-rsa/ssh-dss/id_rsa and "
+                            "diffie-hellman-group*."
+                        ),
+                        migration_target=SCHEME_TO_REPLACEMENT["ssh"],
+                        code=code,
+                        rule="ssh_config",
+                        detail=ssh_match.group(0),
+                    )
+                )
+
+            # Dependency manifests: inventory crypto libraries and classical
+            # algorithms. Manifest findings take precedence over generic token
+            # rules for the same scheme on the same line (no double counting).
+            if is_manifest:
+                for _token, pkg_pattern, pkg_scheme in _MANIFEST_PACKAGES:
+                    match = pkg_pattern.search(line)
+                    if not match:
+                        continue
+                    package = match.group(0).lower()
+                    manifest_packages.add(package)
+                    if pkg_scheme in line_schemes:
+                        continue
+                    line_schemes.add(pkg_scheme)
+                    findings.append(
+                        PQCFinding(
+                            file=rel,
+                            line=lineno,
+                            scheme=pkg_scheme,
+                            category="dependency",
+                            severity=_MANIFEST_SEVERITY[pkg_scheme],
+                            quantum_risk="high" if pkg_scheme in QUANTUM_BROKEN else "medium",
+                            message=(
+                                f"manifest_dependency detected on line {lineno}: "
+                                f"{code[:120]}"
+                            ),
+                            recommendation=f"{_MANIFEST_RECOMMENDATIONS[pkg_scheme]} Dependency: {package}.",
+                            migration_target=SCHEME_TO_REPLACEMENT[pkg_scheme],
+                            code=code,
+                            rule="manifest_dependency",
+                            detail=package,
+                        )
+                    )
+
             for rule_name, pattern, category, scheme, severity, risk, recommendation, migration in _RULES:
-                if pattern.search(line):
+                match = pattern.search(line)
+                if not match:
+                    continue
+                if (
+                    ssh_match
+                    and ssh_match.start() <= match.start()
+                    and match.end() <= ssh_match.end()
+                ):
+                    continue
+                if is_manifest and scheme in line_schemes:
+                    continue
+                line_schemes.add(scheme)
+                findings.append(
+                    PQCFinding(
+                        file=rel,
+                        line=lineno,
+                        scheme=scheme,
+                        category=category,
+                        severity=severity,
+                        quantum_risk=risk,
+                        message=f"{rule_name} detected on line {lineno}: {code[:120]}",
+                        recommendation=recommendation,
+                        migration_target=migration,
+                        code=code,
+                        rule=rule_name,
+                    )
+                )
+
+            # Obsolete draft PQC names (first matching family only).
+            for rule_name, pattern, scheme, recommendation, migration in _OBSOLETE_RULES:
+                match = pattern.search(line)
+                if match:
+                    line_schemes.add(scheme)
                     findings.append(
                         PQCFinding(
                             file=rel,
                             line=lineno,
                             scheme=scheme,
-                            category=category,
-                            severity=severity,
-                            quantum_risk=risk,
-                            message=f"{rule_name} detected on line {lineno}: "
-                            f"{line.strip()[:120]}",
+                            category="general",
+                            severity="medium",
+                            quantum_risk="low",
+                            message=f"{rule_name} detected on line {lineno}: {code[:120]}",
                             recommendation=recommendation,
                             migration_target=migration,
-                            code=line.strip(),
+                            code=code,
                             rule=rule_name,
+                            detail=match.group(0),
                         )
                     )
+                    break
+
+            # Legacy TLS versions in configuration/source.
+            match = _TLS_LEGACY_RE.search(line)
+            if match and "tls-legacy" not in line_schemes:
+                line_schemes.add("tls-legacy")
+                findings.append(
+                    PQCFinding(
+                        file=rel,
+                        line=lineno,
+                        scheme="tls-legacy",
+                        category="protocol",
+                        severity="high",
+                        quantum_risk="high",
+                        message=f"tls_legacy_config detected on line {lineno}: {code[:120]}",
+                        recommendation=(
+                            "Disable TLS 1.0/1.1/SSLv2/SSLv3 and require TLS 1.3 with "
+                            "X25519MLKEM768 hybrid key exchange."
+                        ),
+                        migration_target=SCHEME_TO_REPLACEMENT["tls-legacy"],
+                        code=code,
+                        rule="tls_legacy_config",
+                        detail=match.group(0),
+                    )
+                )
+
+            # Classical asymmetric algorithms in JWT configuration.
+            match = _JWT_CONFIG_RE.search(line)
+            if match and "jwt" not in line_schemes:
+                line_schemes.add("jwt")
+                findings.append(
+                    PQCFinding(
+                        file=rel,
+                        line=lineno,
+                        scheme="jwt",
+                        category="general",
+                        severity="medium",
+                        quantum_risk="high",
+                        message=f"jwt_config detected on line {lineno}: {code[:120]}",
+                        recommendation=(
+                            "Replace classical asymmetric JWT algorithms (RS*/ES*/PS*/EdDSA) "
+                            "with ML-DSA-65 or a hybrid JOSE construction."
+                        ),
+                        migration_target=SCHEME_TO_REPLACEMENT["jwt"],
+                        code=code,
+                        rule="jwt_config",
+                        detail=match.group(1),
+                    )
+                )
 
     schemes = sorted({f.scheme for f in findings})
     categories = sorted({f.category for f in findings})
@@ -358,6 +638,7 @@ def scan_path(path: str | Path, logger: Logger | None = None) -> dict[str, Any]:
         "quantum_risk": overall_risk,
         "quantum_broken_count": quantum_broken_count,
         "finding_count": len(findings),
+        "manifest_packages": sorted(manifest_packages),
         "summary": {
             "by_scheme": {s: sum(1 for f in findings if f.scheme == s) for s in schemes},
             "by_category": {c: sum(1 for f in findings if f.category == c) for c in categories},
@@ -418,9 +699,12 @@ def plan_migration(scan_report: dict[str, Any]) -> dict[str, Any]:
         "quantum_broken_count": scan_report.get("quantum_broken_count", 0),
         "total_findings": scan_report.get("finding_count", 0),
         "schemes_detected": schemes,
+        "manifest_packages": scan_report.get("manifest_packages", []),
         "migrations": migrations,
         "recommended_address_scheme": "ml-dsa-65",
         "recommended_kem": "hybrid-kem",
+        "recommended_kem_v2": "hybrid-kem-v2",
+        "recommended_tls_group": "X25519MLKEM768",
         "steps": _plan_steps(migrations),
         "note": "Production migration should use audited PQC libraries and HSM/KMS.",
     }
@@ -429,28 +713,37 @@ def plan_migration(scan_report: dict[str, Any]) -> dict[str, Any]:
 def _migration_example(scheme: str, replacement: str) -> str:
     examples = {
         "secp256k1": (
-            "from civilization.pqcrypto import ml_dsa_keygen, ml_dsa_sign, ml_dsa_verify\n"
-            "pk, sk = ml_dsa_keygen(parameter_set='ml-dsa-65')\n"
-            "sig = ml_dsa_sign(sk, message, ctx=b'wallet')\n"
-            "assert ml_dsa_verify(pk, message, sig, ctx=b'wallet')"
+            "from civilization.pqc_backend import generate_keypair, sign, verify\n"
+            "pk, sk = generate_keypair('ml-dsa-65')\n"
+            "sig = sign('ml-dsa-65', sk, message, ctx=b'wallet')\n"
+            "assert verify('ml-dsa-65', pk, message, sig, ctx=b'wallet')"
         ),
         "ecdsa": (
-            "from civilization.pqcrypto import ml_dsa_keygen, ml_dsa_sign, ml_dsa_verify\n"
-            "# Replace ecdsa.sign/verify with ml_dsa_sign / ml_dsa_verify"
+            "from civilization.pqc_backend import generate_keypair, sign, verify\n"
+            "pk, sk = generate_keypair('ml-dsa-65')\n"
+            "# Replace ecdsa.sign/verify with sign/verify using ctx for domain separation"
         ),
         "ed25519": (
-            "from civilization.pqcrypto import ml_dsa_keygen, ml_dsa_sign, ml_dsa_verify\n"
-            "# Replace Ed25519 with ML-DSA-65; keep both signatures during transition"
+            "from civilization.pqc_backend import generate_keypair, sign, verify\n"
+            "pk, sk = generate_keypair('ml-dsa-65')\n"
+            "# Keep both Ed25519 and ML-DSA-65 signatures during hybrid transition"
         ),
         "ecdh": (
-            "from civilization.pqcrypto import hybrid_kem_keygen, hybrid_kem_encaps, hybrid_kem_decaps\n"
-            "pk, sk = hybrid_kem_keygen()\n"
-            "shared, ct = hybrid_kem_encaps(pk)\n"
-            "assert hybrid_kem_decaps(sk, ct) == shared"
+            "from civilization.pqc_backend import generate_keypair, encapsulate, decapsulate\n"
+            "pk, sk = generate_keypair('hybrid-kem-v2')\n"
+            "shared_sender, ct = encapsulate('hybrid-kem-v2', pk)\n"
+            "assert decapsulate('hybrid-kem-v2', sk, ct) == shared_sender"
+        ),
+        "dh": (
+            "from civilization.pqc_backend import generate_keypair, encapsulate, decapsulate\n"
+            "pk, sk = generate_keypair('hybrid-kem-v2')\n"
+            "shared_sender, ct = encapsulate('hybrid-kem-v2', pk)\n"
+            "assert decapsulate('hybrid-kem-v2', sk, ct) == shared_sender"
         ),
         "rsa": (
-            "from civilization.pqcrypto import ml_dsa_keygen, ml_dsa_sign, ml_dsa_verify\n"
-            "# Replace RSA sign/verify with ml_dsa_sign / ml_dsa_verify"
+            "from civilization.pqc_backend import generate_keypair, sign, verify\n"
+            "pk, sk = generate_keypair('ml-dsa-65')  # signatures\n"
+            "# Use ml-kem-768 or hybrid-kem-v2 for encryption/KEM (do not reuse signing keys)"
         ),
         "bip32": (
             "from civilization.pqcrypto import derive_address\n"
@@ -458,12 +751,12 @@ def _migration_example(scheme: str, replacement: str) -> str:
         ),
         "bip39": (
             "from civilization.pqcrypto import derive_address\n"
-            "# Derive a post-quantum address from the restored seed material\n"
+            "# Derive a post-quantum address from restored seed material with domain separation\n"
             "addr = derive_address(public_key, 'ml-dsa-65')"
         ),
         "ecrecover": (
             "# Move signature verification off-chain to ML-DSA-65, or gate a\n"
-            "# PQC-compatible verifier behind a new precompile / contract"
+            "# PQC-compatible verifier behind a new precompile / contract; audit replay domains"
         ),
         "ecadd": (
             "# Replace on-chain secp256k1 point addition with off-chain ML-DSA-65 verification"
@@ -472,15 +765,45 @@ def _migration_example(scheme: str, replacement: str) -> str:
             "# Replace on-chain secp256k1 scalar multiplication with off-chain ML-DSA-65 verification"
         ),
         "custodial": (
-            "from civilization.pqcrypto import hybrid_kem_keygen, hybrid_kem_encaps, seal\n"
-            "pk, sk = hybrid_kem_keygen()\n"
-            "shared, ct = hybrid_kem_encaps(pk)\n"
-            "wrapped = seal(shared, key_material, aad=b'custodial-vault')"
+            "from civilization.pqc_backend import generate_keypair, encrypt, decrypt\n"
+            "pk, sk = generate_keypair('hybrid-kem-v2')\n"
+            "envelope = encrypt(key_material, pk, scheme='hybrid-kem-v2', aad=b'custodial-vault')\n"
+            "assert decrypt(envelope, sk, aad=b'custodial-vault') == key_material"
         ),
         "jwt": (
-            "# Sign JWTs with ML-DSA-65 or hybrid JOSE instead of RS256/ES256"
+            "from civilization.pqc_backend import generate_keypair, sign, verify\n"
+            "pk, sk = generate_keypair('ml-dsa-65')\n"
+            "# Replace RS256/ES256 JWT signatures with ML-DSA-65 or hybrid JOSE"
         ),
-        "tls": "Use TLS 1.3 with X25519Kyber768Draft00 hybrid KEM.",
+        "tls": (
+            "# Require TLS 1.3 and the standardized X25519MLKEM768 hybrid group\n"
+            "# nginx: ssl_protocols TLSv1.3;\n"
+            "# OpenSSL: -groups X25519MLKEM768 (retire X25519Kyber768Draft00)"
+        ),
+        "tls-legacy": (
+            "# Disable TLS 1.0/1.1/SSLv3 and require TLS 1.3\n"
+            "# Enable hybrid key exchange: X25519MLKEM768 (OpenSSL 3.5+)"
+        ),
+        "ssh": (
+            "# sshd_config: replace rsa-sha2/ssh-rsa host and user keys with ML-DSA-65\n"
+            "# Prefer hybrid KEX: KexAlgorithms mlkem768x25519-sha256,curve25519-sha256"
+        ),
+        "obsolete-hybrid": (
+            "# Replace draft X25519Kyber768Draft00 with the standardized X25519MLKEM768 group\n"
+            "# OpenSSL: -groups X25519MLKEM768; verify client/server support before rollout"
+        ),
+        "kyber-draft": (
+            "# Replace draft Kyber naming/APIs with ML-KEM-768 (FIPS 203) or hybrid-kem-v2\n"
+            "from civilization.pqc_backend import generate_keypair, encapsulate, decapsulate"
+        ),
+        "dilithium-draft": (
+            "# Replace draft Dilithium naming/APIs with ML-DSA-65 (FIPS 204)\n"
+            "from civilization.pqc_backend import generate_keypair, sign, verify"
+        ),
+        "crypto-dependency": (
+            "# Inventory crypto dependency usage and upgrade to versions exposing\n"
+            "# ML-KEM-768, ML-DSA-65, X25519MLKEM768 and hybrid APIs; re-scan after upgrade"
+        ),
     }
     return examples.get(scheme, "Review and replace with a post-quantum alternative.")
 
@@ -490,13 +813,14 @@ def _plan_steps(migrations: list[dict[str, Any]]) -> list[str]:
     if not migrations:
         steps.append("No quantum-vulnerable schemes detected; no migration required.")
         return steps
-    steps.append("1. Inventory every quantum-vulnerable key, address, and custodial vault.")
+    steps.append("1. Inventory every quantum-vulnerable key, address, protocol setting, dependency and custodial vault.")
     steps.append("2. Generate ML-DSA-65 (FIPS 204) signing keys and ML-KEM-768 (FIPS 203) "
                  "encapsulation keys for each migration target.")
     steps.append("3. Run a hybrid transition: keep classical signatures and add "
-                 "post-quantum signatures/encapsulation in parallel.")
+                 "post-quantum signatures/encapsulation in parallel (e.g. hybrid-kem-v2, "
+                 "X25519MLKEM768 for TLS).")
     steps.append("4. Derive post-quantum addresses with derive_address(scheme='ml-dsa-65').")
-    steps.append("5. Wrap custodial keys with hybrid-kem (X25519 + ML-KEM-768).")
+    steps.append("5. Wrap custodial keys with hybrid-kem-v2 (X25519 + ML-KEM-768) envelopes.")
     steps.append("6. Test round-trip, tamper rejection, and determinism before mainnet.")
     return steps
 
@@ -879,3 +1203,347 @@ def scan_and_plan(path: str | Path, logger: Logger | None = None) -> dict[str, A
     scan_report = scan_path(path, logger=logger)
     plan = plan_migration(scan_report)
     return {"scan": scan_report, "plan": plan}
+
+
+# ---------------------------------------------------------------------------
+# CycloneDX CBOM, SARIF and CI gating
+# ---------------------------------------------------------------------------
+
+FAIL_ON_LEVELS = ("never", "any", "low", "medium", "high", "critical")
+
+_SARIF_LEVEL = {"critical": "error", "high": "error", "medium": "warning", "low": "note"}
+
+_CBOM_SCHEME_META: dict[str, dict[str, Any]] = {
+    "secp256k1": {"assetType": "algorithm", "primitive": "signature", "functions": ["sign", "verify"], "quantum": 0},
+    "ecdsa": {"assetType": "algorithm", "primitive": "signature", "functions": ["sign", "verify"], "quantum": 0},
+    "ed25519": {"assetType": "algorithm", "primitive": "signature", "functions": ["sign", "verify"], "quantum": 0},
+    "rsa": {"assetType": "algorithm", "primitive": "signature", "functions": ["sign", "verify", "encrypt", "decrypt"], "quantum": 0},
+    "ecdh": {"assetType": "algorithm", "primitive": "key-agree", "functions": ["keygen", "keyderive"], "quantum": 0},
+    "dh": {"assetType": "algorithm", "primitive": "key-agree", "functions": ["keygen", "keyderive"], "quantum": 0},
+    "bip32": {"assetType": "algorithm", "primitive": "key-derive", "functions": ["keyderive"], "quantum": 0},
+    "bip39": {"assetType": "algorithm", "primitive": "key-derive", "functions": ["keyderive"], "quantum": 0},
+    "ecrecover": {"assetType": "algorithm", "primitive": "signature", "functions": ["verify"], "quantum": 0},
+    "ecadd": {"assetType": "algorithm", "primitive": "other", "functions": ["other"], "quantum": 0},
+    "ecmul": {"assetType": "algorithm", "primitive": "other", "functions": ["other"], "quantum": 0},
+    "jwt": {"assetType": "algorithm", "primitive": "signature", "functions": ["sign", "verify"], "quantum": 0},
+    "custodial": {"assetType": "algorithm", "primitive": "key-wrap", "functions": ["encrypt", "decrypt"], "quantum": 0},
+    "crypto-dependency": {"assetType": "algorithm", "primitive": "other", "functions": ["other"], "quantum": 0},
+    "obsolete-hybrid": {"assetType": "algorithm", "primitive": "key-agree", "functions": ["keygen", "keyderive"], "quantum": 1},
+    "kyber-draft": {"assetType": "algorithm", "primitive": "key-agree", "functions": ["keygen", "encapsulate", "decapsulate"], "quantum": 1},
+    "dilithium-draft": {"assetType": "algorithm", "primitive": "signature", "functions": ["keygen", "sign", "verify"], "quantum": 1},
+    "tls": {"assetType": "protocol", "protocolType": "tls", "quantum": 0},
+    "tls-legacy": {"assetType": "protocol", "protocolType": "tls", "quantum": 0},
+    "ssh": {"assetType": "protocol", "protocolType": "ssh", "quantum": 0},
+}
+
+
+def _scheme_bom_ref(scheme: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", scheme) or "unknown"
+    return f"crypto:{safe}"
+
+
+def _crypto_properties(scheme: str) -> dict[str, Any]:
+    meta = _CBOM_SCHEME_META.get(
+        scheme,
+        {"assetType": "algorithm", "primitive": "other", "functions": ["other"], "quantum": 0},
+    )
+    if meta["assetType"] == "protocol":
+        return {
+            "assetType": "protocol",
+            "protocolProperties": {"type": meta.get("protocolType", "other")},
+        }
+    return {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+            "primitive": meta.get("primitive", "other"),
+            "parameterSetIdentifier": scheme,
+            "nistQuantumSecurityLevel": int(meta.get("quantum", 0)),
+            "cryptoFunctions": list(meta.get("functions", ["other"])),
+        },
+    }
+
+
+def build_cbom(scan_report: dict[str, Any]) -> dict[str, Any]:
+    """Build a CycloneDX 1.6 Cryptography Bill of Materials from a scan report."""
+    findings = list(scan_report.get("findings") or [])
+    scanned = str(scan_report.get("scanned") or ".")
+    by_scheme: dict[str, list[dict[str, Any]]] = {}
+    for finding in findings:
+        by_scheme.setdefault(str(finding.get("scheme") or "unknown"), []).append(finding)
+
+    components: list[dict[str, Any]] = []
+    for scheme in sorted(by_scheme):
+        items = by_scheme[scheme]
+        severity = max(
+            (str(item.get("severity") or "low") for item in items),
+            key=lambda value: _SEVERITY_RANK.get(value, 0),
+        )
+        first = items[0]
+        replacement = SCHEME_TO_REPLACEMENT.get(scheme, "review manually")
+        occurrences = [
+            {
+                "location": str(item.get("file") or ""),
+                "line": int(item.get("line") or 1),
+                "additionalContext": str(item.get("code") or ""),
+            }
+            for item in items[:200]
+        ]
+        components.append(
+            {
+                "type": "cryptographic-asset",
+                "bom-ref": _scheme_bom_ref(scheme),
+                "name": scheme,
+                "description": str(first.get("recommendation") or replacement),
+                "cryptoProperties": _crypto_properties(scheme),
+                "evidence": {"occurrences": occurrences},
+                "properties": [
+                    {"name": "cloud-civilization:scheme", "value": scheme},
+                    {"name": "cloud-civilization:severity", "value": severity},
+                    {
+                        "name": "cloud-civilization:quantumBroken",
+                        "value": "true" if any(item.get("quantum_broken") for item in items) else "false",
+                    },
+                    {"name": "cloud-civilization:migrationTarget", "value": replacement},
+                    {"name": "cloud-civilization:findingCount", "value": str(len(items))},
+                ],
+            }
+        )
+
+    package_occurrences: dict[str, list[dict[str, Any]]] = {}
+    for finding in findings:
+        if finding.get("rule") == "manifest_dependency" and finding.get("detail"):
+            package_occurrences.setdefault(str(finding["detail"]), []).append(finding)
+    manifest_packages = sorted(
+        set(str(item) for item in (scan_report.get("manifest_packages") or []))
+        | set(package_occurrences)
+    )
+    for package in manifest_packages:
+        library: dict[str, Any] = {
+            "type": "library",
+            "bom-ref": f"library:{package}",
+            "name": package,
+            "properties": [
+                {"name": "cloud-civilization:origin", "value": "dependency-manifest"},
+                {
+                    "name": "cloud-civilization:migrationTarget",
+                    "value": SCHEME_TO_REPLACEMENT.get("crypto-dependency", "review dependency"),
+                },
+            ],
+        }
+        items = package_occurrences.get(package) or []
+        if items:
+            library["evidence"] = {
+                "occurrences": [
+                    {
+                        "location": str(item.get("file") or ""),
+                        "line": int(item.get("line") or 1),
+                        "additionalContext": str(item.get("code") or ""),
+                    }
+                    for item in items[:200]
+                ]
+            }
+        components.append(library)
+
+    vulnerabilities: list[dict[str, Any]] = []
+    for index, finding in enumerate(findings, 1):
+        scheme = str(finding.get("scheme") or "unknown")
+        affects = [{"ref": _scheme_bom_ref(scheme)}]
+        if finding.get("rule") == "manifest_dependency" and finding.get("detail"):
+            affects.append({"ref": f"library:{finding['detail']}"})
+        severity = str(finding.get("severity") or "medium")
+        vulnerabilities.append(
+            {
+                "id": f"CC-PQC-{index:04d}",
+                "bom-ref": f"finding:{index}",
+                "source": {"name": "cloud-civilization"},
+                "description": str(finding.get("message") or scheme),
+                "recommendation": str(finding.get("recommendation") or ""),
+                "ratings": [
+                    {
+                        "source": {"name": "cloud-civilization"},
+                        "severity": severity if severity in ("critical", "high", "medium", "low") else "unknown",
+                        "method": "other",
+                    }
+                ],
+                "affects": affects,
+                "properties": [
+                    {"name": "cloud-civilization:file", "value": str(finding.get("file") or "")},
+                    {"name": "cloud-civilization:line", "value": str(finding.get("line") or 0)},
+                    {"name": "cloud-civilization:scheme", "value": scheme},
+                    {"name": "cloud-civilization:rule", "value": str(finding.get("rule") or "")},
+                    {"name": "cloud-civilization:migrationTarget", "value": str(finding.get("migration_target") or "")},
+                ],
+            }
+        )
+
+    target_name = Path(scanned).name or "target"
+    return {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "version": 1,
+        "metadata": {
+            "timestamp": str(scan_report.get("scanned_at") or now()),
+            "tools": {
+                "components": [
+                    {
+                        "type": "application",
+                        "name": "cloud-civilization",
+                        "version": __version__,
+                    }
+                ]
+            },
+            "component": {
+                "type": "application",
+                "bom-ref": "target",
+                "name": target_name,
+            },
+            "properties": [
+                {"name": "cloud-civilization:scanned", "value": scanned},
+                {"name": "cloud-civilization:quantumRisk", "value": str(scan_report.get("quantum_risk") or "none")},
+                {"name": "cloud-civilization:findingCount", "value": str(scan_report.get("finding_count", len(findings)))},
+                {"name": "cloud-civilization:filesScanned", "value": str(scan_report.get("files_scanned", 0))},
+            ],
+        },
+        "components": components,
+        "vulnerabilities": vulnerabilities,
+    }
+
+
+def write_cbom(scan_report: dict[str, Any], path: str | Path) -> dict[str, Any]:
+    """Write a CycloneDX CBOM document to *path* and return a summary."""
+    document = build_cbom(scan_report)
+    target = Path(path).expanduser().resolve()
+    write_json(target, document)
+    return {
+        "path": str(target),
+        "components": len(document.get("components") or []),
+        "vulnerabilities": len(document.get("vulnerabilities") or []),
+    }
+
+
+def build_sarif(scan_report: dict[str, Any]) -> dict[str, Any]:
+    """Build a SARIF 2.1.0 document from a scan report."""
+    findings = list(scan_report.get("findings") or [])
+    rules: list[dict[str, Any]] = []
+    rule_indices: dict[str, int] = {}
+    results: list[dict[str, Any]] = []
+    for finding in findings:
+        rule_id = str(finding.get("rule") or finding.get("scheme") or "pqc-finding")
+        if rule_id not in rule_indices:
+            level = _SARIF_LEVEL.get(str(finding.get("severity") or ""), "warning")
+            recommendation = str(finding.get("recommendation") or "")
+            migration = str(finding.get("migration_target") or "")
+            help_text = recommendation
+            if migration:
+                help_text = f"{recommendation}\nMigration target: {migration}".strip()
+            rule: dict[str, Any] = {
+                "id": rule_id,
+                "shortDescription": {"text": recommendation or rule_id},
+                "fullDescription": {"text": help_text or rule_id},
+                "help": {
+                    "text": help_text or rule_id,
+                    "markdown": (
+                        f"**Scheme:** `{finding.get('scheme', '')}`  \n"
+                        f"**Migration target:** `{migration}`  \n\n"
+                        f"{recommendation}"
+                    ),
+                },
+                "defaultConfiguration": {"level": level},
+                "properties": {
+                    "tags": ["security", "post-quantum", "cryptography"],
+                    "scheme": str(finding.get("scheme") or ""),
+                    "category": str(finding.get("category") or ""),
+                },
+            }
+            rule_indices[rule_id] = len(rules)
+            rules.append(rule)
+        file_uri = str(finding.get("file") or "").replace("\\", "/")
+        line = max(1, int(finding.get("line") or 1))
+        code = str(finding.get("code") or "")
+        fingerprint = hashlib.sha256(
+            f"{file_uri}:{line}:{rule_id}:{code}".encode("utf-8")
+        ).hexdigest()
+        results.append(
+            {
+                "ruleId": rule_id,
+                "ruleIndex": rule_indices[rule_id],
+                "level": _SARIF_LEVEL.get(str(finding.get("severity") or ""), "warning"),
+                "message": {"text": str(finding.get("message") or rule_id)},
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": file_uri, "uriBaseId": "%SRCROOT%"},
+                            "region": {
+                                "startLine": line,
+                                "startColumn": 1,
+                                "snippet": {"text": code},
+                            },
+                        }
+                    }
+                ],
+                "partialFingerprints": {"cloudCivilizationFindingV1": fingerprint},
+                "properties": {
+                    "scheme": str(finding.get("scheme") or ""),
+                    "category": str(finding.get("category") or ""),
+                    "severity": str(finding.get("severity") or ""),
+                    "quantum_broken": bool(finding.get("quantum_broken")),
+                    "migration_target": str(finding.get("migration_target") or ""),
+                    "detail": str(finding.get("detail") or ""),
+                },
+            }
+        )
+    run = {
+        "tool": {
+            "driver": {
+                "name": "cloud-civilization-pqc",
+                "fullName": "Cloud Civilization PQC Scanner",
+                "version": __version__,
+                "informationUri": "https://github.com/rahimira2/cloud-civilization",
+                "rules": rules,
+            }
+        },
+        "results": results,
+        "properties": {
+            "quantumRisk": str(scan_report.get("quantum_risk") or "none"),
+            "findingCount": str(scan_report.get("finding_count", len(findings))),
+            "filesScanned": str(scan_report.get("files_scanned", 0)),
+        },
+    }
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [run],
+    }
+
+
+def write_sarif(scan_report: dict[str, Any], path: str | Path) -> dict[str, Any]:
+    """Write a SARIF 2.1.0 results file to *path* and return a summary."""
+    document = build_sarif(scan_report)
+    target = Path(path).expanduser().resolve()
+    write_json(target, document)
+    run = document["runs"][0]
+    return {
+        "path": str(target),
+        "results": len(run.get("results") or []),
+        "rules": len(run["tool"]["driver"].get("rules") or []),
+    }
+
+
+def fail_on_triggered(scan_report: dict[str, Any], fail_on: str = "never") -> bool:
+    """Return True when findings meet or exceed the configured --fail-on severity."""
+    level = (fail_on or "never").strip().lower()
+    if level in ("never", "none"):
+        return False
+    if level == "any":
+        return any(True for _ in (scan_report.get("findings") or []))
+    if level not in ("low", "medium", "high", "critical"):
+        raise CivilizationError(
+            f"invalid --fail-on level: {fail_on!r} "
+            f"(choose one of: {', '.join(FAIL_ON_LEVELS)})"
+        )
+    threshold = _SEVERITY_RANK[level]
+    for finding in scan_report.get("findings") or []:
+        severity = str(finding.get("severity") or "").lower()
+        if _SEVERITY_RANK.get(severity, 0) >= threshold:
+            return True
+    return False

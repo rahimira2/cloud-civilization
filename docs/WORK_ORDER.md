@@ -231,6 +231,9 @@ python -m civilization pqc verify-workorder workorder.json \
 `--key` and `--ed25519-key` are repeatable for key rotation; Ed25519 key files passed via
 `--key` are auto-detected. A v2 signature fails closed unless at least one trusted ML-DSA key and
 one trusted Ed25519 key verify; configuring Ed25519 trust keys makes v1 signatures fail closed.
+Verification results report the verified `public_key_fingerprint` (and
+`ed25519_public_key_fingerprint` for v2) plus the configured `trusted_key_fingerprints` and
+`trusted_ed25519_key_fingerprints` lists.
 
 To enforce signatures on execution/publication, pass repeatable `--workorder-pubkey <public.json>`
 and `--workorder-ed25519-pubkey <public.json>` to `build`, `orchestrate`, `resume`/`retry`, or

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-26
+
+Post-quantum cryptography hardening: fail-closed policy, encrypted keys, hybrid v2 operations and
+CI-ready inventory artifacts.
+
 ### Added
 
 - **PQC policy and hardening**: `[pqc]` config (`require_native_backend`, `allowed_backends`,
@@ -32,6 +37,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   auto-detected Ed25519 key files, fail-closed hybrid enforcement and v1 downgrade rejection.
 - **Hedged ML-DSA signing**: `--hedged` on `pqc sign`, `pqc sign-workorder`, `pqc draft` and
   `pqc fix`; reports include `hedged`, `deterministic` and `hedging_note`.
+- **Scanner detectors**: dependency manifest inventory (`manifest_packages` and
+  `manifest_dependency` findings for `package.json`, `requirements*.txt`, `pyproject.toml`,
+  `Cargo.toml`, `go.mod`, `Gemfile`, `composer.json`, `pom.xml`, `build.gradle*`, etc.), SSH
+  config/key rules (`ssh_config`), legacy TLS/SSL rules (`tls_legacy_config`), classical JWT
+  algorithm config (`jwt_config`) and obsolete draft PQC names (`obsolete_hybrid_draft`,
+  `kyber_draft`, `dilithium_draft`). Findings gain a `detail` field; same-line precedence and
+  manifest suppression avoid double counting.
+- **CBOM, SARIF and CI gating**: `pqc scan`/`pqc plan` accept `--cbom <path>` (CycloneDX 1.6
+  Cryptography BOM with cryptographic-asset and library components plus `CC-PQC-*`
+  vulnerabilities), `--sarif <path>` (SARIF 2.1.0 rules/results with locations, snippets and
+  partial fingerprints) and `--fail-on {never,any,low,medium,high,critical}` (exit `1` when
+  findings meet the threshold while still writing outputs).
+- **Benchmarks**: `pqc bench [--backend ...] [--scheme <scheme> ...] [--iterations N] [--quick]
+  [--json]` runs wall-clock keygen/sign/verify and keygen/encapsulate/decapsulate timings
+  (default `ml-dsa-65`, `ml-kem-768`, `hybrid-kem-v2`; iterations 1-100; `pq-ots` rejected).
+- **Verification fingerprints**: Work Order verification reports include
+  `trusted_key_fingerprints` and `trusted_ed25519_key_fingerprints`; raw sign/verify reports
+  include `public_key_fingerprint`.
 
 ### Changed
 
@@ -44,6 +67,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Backend policy is enforced on key generation, signing, encryption/decryption and self-tests.
 - Documentation security wording now distinguishes the ACVP vector subset regression tests from
   full ACVP/CAVP validation.
+- Migration planner adds `recommended_kem_v2`, `recommended_tls_group`, `manifest_packages` and
+  backend-aware code examples; the `tls` replacement now recommends `X25519MLKEM768` instead of
+  the obsolete `X25519Kyber768Draft00`.
+- Version bumped to `0.9.0`.
 
 ## [0.8.0] - 2026-12-24
 
@@ -233,6 +260,7 @@ Initial prototype release.
   memory ledger.
 
 [Unreleased]: https://github.com/rahimira2/cloud-civilization/compare/97457a8...HEAD
+[0.9.0]: https://github.com/rahimira2/cloud-civilization/compare/97457a8...HEAD
 [0.8.0]: https://github.com/rahimira2/cloud-civilization/compare/6b5c7b9...97457a8
 [0.7.0]: https://github.com/rahimira2/cloud-civilization/compare/13849ff...ce8e51a
 [0.6.0]: https://github.com/rahimira2/cloud-civilization/compare/a36c440...13849ff

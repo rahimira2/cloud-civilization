@@ -47,6 +47,7 @@ import importlib
 import inspect
 import os
 import re
+import time
 from typing import Any
 
 from . import pqc_policy, pqcrypto
@@ -1663,3 +1664,154 @@ def self_test(backend: str = "auto", quick: bool = False) -> dict[str, Any]:
             report["failed"].append("ed25519-roundtrip")
             report["status"] = "failed"
     return report
+
+
+# ---------------------------------------------------------------------------
+# Benchmarks (microbenchmark only; not a side-channel evaluation)
+# ---------------------------------------------------------------------------
+
+BENCH_DEFAULT_SCHEMES = ("ml-dsa-65", "ml-kem-768", "hybrid-kem-v2")
+BENCH_MESSAGE = b"cloud-civilization pqc bench"
+BENCH_CONTEXT = b"bench"
+
+
+def _benchmark_op(func, iterations: int) -> tuple[dict[str, Any], Any]:
+    started = time.perf_counter()
+    value: Any = None
+    for _ in range(iterations):
+        value = func()
+    elapsed = time.perf_counter() - started
+    total_ms = elapsed * 1000.0
+    return (
+        {
+            "iterations": iterations,
+            "total_ms": round(total_ms, 4),
+            "mean_ms": round(total_ms / iterations, 4),
+            "ops_per_second": round(iterations / elapsed, 2) if elapsed > 0 else 0.0,
+        },
+        value,
+    )
+
+
+def benchmark(
+    backend: str = "auto",
+    *,
+    schemes: list[str] | tuple[str, ...] | None = None,
+    iterations: int = 3,
+    quick: bool = False,
+) -> dict[str, Any]:
+    """Run a small wall-clock microbenchmark of PQC operations.
+
+    The report is for rough local comparisons only. It is not a side-channel
+    or constant-time evaluation, and the pure-Python reference backend is not
+    constant-time or audited.
+    """
+    if isinstance(iterations, bool) or not isinstance(iterations, int):
+        raise PQCryptoError("iterations must be an integer")
+    if iterations < 1 or iterations > 100:
+        raise PQCryptoError("iterations must be between 1 and 100")
+    if quick:
+        iterations = 1
+    selected = list(schemes) if schemes else list(BENCH_DEFAULT_SCHEMES)
+    cleaned: list[str] = []
+    for scheme in selected:
+        if scheme not in SCHEME_INFO:
+            raise PQCryptoError(f"Unknown scheme: {scheme}")
+        if scheme == "pq-ots":
+            raise PQCryptoError(
+                "pq-ots is a one-time signature scheme and is not benchmarked"
+            )
+        if scheme not in cleaned:
+            cleaned.append(scheme)
+    if not cleaned:
+        raise PQCryptoError("no schemes selected for benchmarking")
+
+    results: list[dict[str, Any]] = []
+    for scheme in cleaned:
+        resolved = resolve_backend(backend, scheme=scheme)
+        info = SCHEME_INFO[scheme]
+        entry: dict[str, Any] = {
+            "scheme": scheme,
+            "kind": info["kind"],
+            "backend": resolved,
+            "iterations": iterations,
+            "operations": [],
+        }
+        keygen_timing, pair = _benchmark_op(
+            lambda scheme=scheme, resolved=resolved: generate_keypair(
+                scheme, backend=resolved
+            ),
+            iterations,
+        )
+        public_key, secret_key = pair
+        if info["kind"] == "signature":
+            sign_timing, signature = _benchmark_op(
+                lambda scheme=scheme, resolved=resolved, sk=secret_key: sign(
+                    scheme,
+                    sk,
+                    BENCH_MESSAGE,
+                    ctx=BENCH_CONTEXT,
+                    backend=resolved,
+                ),
+                iterations,
+            )
+            verify_timing, ok = _benchmark_op(
+                lambda scheme=scheme, resolved=resolved, pk=public_key, sig=signature: verify(
+                    scheme,
+                    pk,
+                    BENCH_MESSAGE,
+                    sig,
+                    ctx=BENCH_CONTEXT,
+                    backend=resolved,
+                ),
+                iterations,
+            )
+            if not ok:
+                raise PQCryptoError(
+                    f"benchmark signature verification failed for {scheme}"
+                )
+            entry["hedged"] = resolved != "reference"
+            entry["operations"] = [
+                {"operation": "keygen", **keygen_timing},
+                {"operation": "sign", **sign_timing},
+                {"operation": "verify", **verify_timing},
+            ]
+        else:
+            encaps_timing, encap = _benchmark_op(
+                lambda scheme=scheme, resolved=resolved, pk=public_key: encapsulate(
+                    scheme, pk, backend=resolved
+                ),
+                iterations,
+            )
+            shared, ciphertext = encap
+            decaps_timing, shared2 = _benchmark_op(
+                lambda scheme=scheme, resolved=resolved, sk=secret_key, ct=ciphertext: decapsulate(
+                    scheme, sk, ct, backend=resolved
+                ),
+                iterations,
+            )
+            if shared2 != shared:
+                raise PQCryptoError(
+                    f"benchmark decapsulation mismatch for {scheme}"
+                )
+            entry["operations"] = [
+                {"operation": "keygen", **keygen_timing},
+                {"operation": "encapsulate", **encaps_timing},
+                {"operation": "decapsulate", **decaps_timing},
+            ]
+        results.append(entry)
+
+    return {
+        "status": "ok",
+        "action": "bench",
+        "benchmarked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "requested_backend": backend,
+        "iterations": iterations,
+        "quick": bool(quick),
+        "results": results,
+        "note": (
+            "Wall-clock Python microbenchmark only; results are noisy and do not "
+            "measure side-channel resistance or constant-time behavior. The "
+            "reference backend is pure Python and not constant-time or audited."
+        ),
+    }

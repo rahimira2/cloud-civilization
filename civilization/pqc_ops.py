@@ -1961,6 +1961,10 @@ def verify_workorder_order_multi(
             )
         result["ed25519_public_key_fingerprint"] = verified_ed_fingerprint
         result["ed25519_backend"] = "cryptography"
+    result["trusted_key_fingerprints"] = sorted({fingerprint(pub) for pub in candidates})
+    result["trusted_ed25519_key_fingerprints"] = (
+        sorted({fingerprint(pub) for pub in ed_pubs}) if is_v2 else []
+    )
     return result
 
 
@@ -2010,6 +2014,7 @@ def verify_workorder_file(
         raise PQCryptoError("Work Order must be a JSON object")
     ml_keys: list[dict[str, Any]] = []
     ed_keys: list[bytes] = []
+    ed_key_fingerprints: list[str] = []
     ed_from_ml: list[Any] = []
     ml_key_paths = _as_path_list(key_path)
     ed_explicit_paths = _as_path_list(ed25519_key_path)
@@ -2021,6 +2026,7 @@ def verify_workorder_file(
         if _is_ed25519_key_file(item):
             ed_key = load_ed25519_key(item, expect="public")
             ed_keys.append(ed_key["public_key"])
+            ed_key_fingerprints.append(ed_key["fingerprint"])
             ed_from_ml.append(item)
         else:
             ml_keys.append(
@@ -2029,6 +2035,7 @@ def verify_workorder_file(
     for item in ed_explicit_paths:
         ed_key = load_ed25519_key(item, expect="public", passphrase=ed25519_passphrase)
         ed_keys.append(ed_key["public_key"])
+        ed_key_fingerprints.append(ed_key["fingerprint"])
     if not ml_keys:
         raise PQCryptoError(
             "verify-workorder requires a trusted ML-DSA public key (--workorder-pubkey)"
@@ -2056,6 +2063,10 @@ def verify_workorder_file(
             str(Path(item).expanduser().resolve())
             for item in (*ed_from_ml, *ed_explicit_paths)
         ]
+    result["trusted_key_fingerprints"] = sorted(
+        {key["fingerprint"] for key in ml_keys if key.get("fingerprint")}
+    )
+    result["trusted_ed25519_key_fingerprints"] = sorted(set(ed_key_fingerprints))
     return result
 
 

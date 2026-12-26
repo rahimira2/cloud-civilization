@@ -444,11 +444,27 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_flags(pqc_scan, suppress=True)
     pqc_scan.add_argument("path", help="Directory or file to scan")
     pqc_scan.add_argument("--output", help="Write the scan report JSON to this path")
+    pqc_scan.add_argument("--cbom", help="Write a CycloneDX 1.6 CBOM JSON to this path")
+    pqc_scan.add_argument("--sarif", help="Write a SARIF 2.1.0 results file to this path")
+    pqc_scan.add_argument(
+        "--fail-on",
+        choices=pqc.FAIL_ON_LEVELS,
+        default="never",
+        help="Exit 1 when any finding meets or exceeds this severity (default: never)",
+    )
 
     pqc_plan = pqc_sub.add_parser("plan", help="Scan a path and emit a post-quantum migration plan")
     _add_common_flags(pqc_plan, suppress=True)
     pqc_plan.add_argument("path", help="Directory or file to scan")
     pqc_plan.add_argument("--output", help="Write the migration plan JSON to this path")
+    pqc_plan.add_argument("--cbom", help="Write a CycloneDX 1.6 CBOM JSON to this path")
+    pqc_plan.add_argument("--sarif", help="Write a SARIF 2.1.0 results file to this path")
+    pqc_plan.add_argument(
+        "--fail-on",
+        choices=pqc.FAIL_ON_LEVELS,
+        default="never",
+        help="Exit 1 when any finding meets or exceeds this severity (default: never)",
+    )
 
     pqc_draft = pqc_sub.add_parser("draft", help="Scan + plan and generate a buildable Work Order + context pack")
     _add_common_flags(pqc_draft, suppress=True)
@@ -504,6 +520,27 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         choices=PQC_BACKENDS,
         help="Backend to self-test (default: auto selects a native backend when available)",
+    )
+
+    pqc_bench = pqc_sub.add_parser(
+        "bench", help="Microbenchmark PQC operations on a backend (wall-clock only)"
+    )
+    _add_common_flags(pqc_bench, suppress=True)
+    pqc_bench.add_argument("--backend", default="auto", choices=PQC_BACKENDS)
+    pqc_bench.add_argument(
+        "--scheme",
+        action="append",
+        choices=sorted(SCHEME_INFO),
+        help="Scheme to benchmark (repeatable; default: ml-dsa-65, ml-kem-768, hybrid-kem-v2)",
+    )
+    pqc_bench.add_argument(
+        "--iterations",
+        type=int,
+        default=3,
+        help="Measured iterations per operation (1..100; default: 3)",
+    )
+    pqc_bench.add_argument(
+        "--quick", action="store_true", help="Run a single iteration per operation"
     )
 
     pqc_backends_parser = pqc_sub.add_parser(
@@ -1015,12 +1052,39 @@ def _cmd_pqc(args, logger: Logger) -> int:
     exit_code = 0
     if args.pqc_command == "scan":
         report = pqc.scan_path(args.path, logger=logger)
+        if getattr(args, "cbom", None):
+            cbom_info = pqc.write_cbom(report, args.cbom)
+            report["cbom"] = _display_path(Path(cbom_info["path"]))
+            logger.info(
+                f"PQC CBOM: {cbom_info['components']} component(s), "
+                f"{cbom_info['vulnerabilities']} finding(s) -> {report['cbom']}"
+            )
+        if getattr(args, "sarif", None):
+            sarif_info = pqc.write_sarif(report, args.sarif)
+            report["sarif"] = _display_path(Path(sarif_info["path"]))
+            report["sarif_rules"] = sarif_info["rules"]
+            report["sarif_results"] = sarif_info["results"]
+            logger.info(
+                f"PQC SARIF: {sarif_info['results']} result(s), "
+                f"{sarif_info['rules']} rule(s) -> {report['sarif']}"
+            )
+        fail_on = getattr(args, "fail_on", "never")
+        failed_on = pqc.fail_on_triggered(report, fail_on)
+        report["fail_on"] = fail_on
+        report["failed_on"] = failed_on
+        if failed_on:
+            logger.warn(
+                f"PQC scan failed --fail-on {fail_on}: "
+                f"{report['finding_count']} finding(s), risk={report['quantum_risk']}"
+            )
+            exit_code = 1
         if getattr(args, "output", None):
             out_path = Path(args.output).expanduser().resolve()
             write_json(out_path, report)
             report["output"] = _display_path(out_path)
     elif args.pqc_command == "plan":
         combined = pqc.scan_and_plan(args.path, logger=logger)
+        scan_report = combined["scan"]
         plan = combined["plan"]
         logger.info(
             f"PQC plan: {len(plan['migrations'])} migration(s), quantum risk={plan['quantum_risk']}"
@@ -1030,7 +1094,31 @@ def _cmd_pqc(args, logger: Logger) -> int:
                 f"  [{migration['priority']}] {migration['scheme']} -> "
                 f"{migration['replacement']} ({migration['finding_count']} hit(s))"
             )
-        report = {"status": "ok", "scan": combined["scan"], "plan": plan}
+        report = {"status": "ok", "scan": scan_report, "plan": plan}
+        if getattr(args, "cbom", None):
+            cbom_info = pqc.write_cbom(scan_report, args.cbom)
+            report["cbom"] = _display_path(Path(cbom_info["path"]))
+            logger.info(
+                f"PQC CBOM: {cbom_info['components']} component(s) -> {report['cbom']}"
+            )
+        if getattr(args, "sarif", None):
+            sarif_info = pqc.write_sarif(scan_report, args.sarif)
+            report["sarif"] = _display_path(Path(sarif_info["path"]))
+            report["sarif_rules"] = sarif_info["rules"]
+            report["sarif_results"] = sarif_info["results"]
+            logger.info(
+                f"PQC SARIF: {sarif_info['results']} result(s) -> {report['sarif']}"
+            )
+        fail_on = getattr(args, "fail_on", "never")
+        failed_on = pqc.fail_on_triggered(scan_report, fail_on)
+        report["fail_on"] = fail_on
+        report["failed_on"] = failed_on
+        if failed_on:
+            logger.warn(
+                f"PQC plan failed --fail-on {fail_on}: "
+                f"{scan_report['finding_count']} finding(s), risk={scan_report['quantum_risk']}"
+            )
+            exit_code = 1
         if getattr(args, "output", None):
             out_path = Path(args.output).expanduser().resolve()
             write_json(out_path, plan)
@@ -1056,6 +1144,19 @@ def _cmd_pqc(args, logger: Logger) -> int:
             logger.info(f"  [{'ok' if item['ok'] else 'FAIL'}] {item['name']}")
         if report["status"] != "ok":
             exit_code = 1
+    elif args.pqc_command == "bench":
+        report = pqc_backend.benchmark(
+            args.backend,
+            schemes=getattr(args, "scheme", None),
+            iterations=args.iterations,
+            quick=getattr(args, "quick", False),
+        )
+        for result in report["results"]:
+            ops = ", ".join(
+                f"{op['operation']}={op['mean_ms']}ms ({op['ops_per_second']} ops/s)"
+                for op in result["operations"]
+            )
+            logger.info(f"PQC bench {result['scheme']} ({result['backend']}): {ops}")
     elif args.pqc_command == "backend":
         backends = pqc_backend.list_backends()
         available = [item["name"] for item in backends if item["available"]]

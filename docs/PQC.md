@@ -30,9 +30,13 @@ python -m civilization pqc backend --json
 python -m civilization pqc selftest --quick
 python -m civilization pqc selftest --backend pqcrypto     # if installed
 
-# 2) Scan a repository, directory or single file and produce a migration plan
-python -m civilization pqc scan <path> [--output report.json] [--json]
-python -m civilization pqc plan <path> [--output plan.json] [--json]
+# 2) Scan a repository, directory or single file and produce a plan/artifacts
+python -m civilization pqc scan <path> [--output report.json] [--cbom cbom.json] \
+  [--sarif results.sarif] [--fail-on never|any|low|medium|high|critical] [--json]
+python -m civilization pqc plan <path> [--output plan.json] [--cbom cbom.json] \
+  [--sarif results.sarif] [--fail-on never|any|low|medium|high|critical] [--json]
+python -m civilization pqc bench [--backend auto|native|reference|pqcrypto|oqs] \
+  [--scheme ml-kem-768 ...] [--iterations 3] [--quick] [--json]
 
 # 3) Real key, address, signature and envelope operations
 python -m civilization pqc keygen --scheme ml-dsa-65 --out keys --name wallet --json
@@ -55,8 +59,10 @@ python -m civilization build workspace/<name>-pqc/workorder.json --dry-run --wor
 ```
 
 `scan`, `plan`, `draft`, `fix`, `keygen`, `keygen-ed25519`, `address`, `sign`, `verify`, `encrypt`,
-`decrypt`, `sign-workorder`, `verify-workorder`, `backend` and `selftest` accept `--json`. Errors
-and invalid verifications exit `1` and emit `{"status": "error" | "invalid", ...}` in JSON mode.
+`decrypt`, `sign-workorder`, `verify-workorder`, `backend`, `selftest` and `bench` accept `--json`.
+Errors and invalid verifications exit `1` and emit `{"status": "error" | "invalid", ...}` in JSON
+mode. `scan` and `plan` also exit `1` when `--fail-on` is triggered (see
+[CBOM, SARIF and CI gating](#cbom-sarif-and-ci-gating)).
 Global flags `--require-native` and `--allow-reference` override the `[pqc]` policy for a single
 invocation (see [PQC policy](#pqc-policy-and-hardening)).
 
@@ -198,8 +204,10 @@ up to 255 bytes) and single-use `pq-ots` (no context). Verification returns exit
 
 Reference ML-DSA signing is deterministic by default; pass `--hedged` (library `hedged=True` /
 `deterministic=False`) to request randomized hedged signing. Native ML-DSA signing is always
-hedged; reports honestly record `hedged`, `deterministic` and `hedging_note`. `--hedged` is also
-accepted by `pqc sign-workorder`, `pqc draft` and `pqc fix`.
+hedged; reports honestly record `hedged`, `deterministic` and `hedging_note`, together with the
+signer `public_key_fingerprint` (`verify` reports include the verified key's
+`public_key_fingerprint` as well). `--hedged` is also accepted by `pqc sign-workorder`,
+`pqc draft` and `pqc fix`.
 
 ### Authenticated envelopes
 
@@ -263,15 +271,47 @@ skips binary files (NUL-byte probe) and binary extensions (`.png`, `.zip`, `.so`
 | `ecadd` | `ecadd` | smart_contract | medium | `ml-dsa-65` |
 | `ecmul` | `ecmul` | smart_contract | medium | `ml-dsa-65` |
 | `jwt` | `jwt` | general | medium | `ml-dsa-65 (post-quantum JWT or hybrid JOSE)` |
-| `tls` | `tls` | general | low | `hybrid-kem (TLS 1.3 hybrid KEM, e.g. X25519Kyber768Draft00)` |
+| `tls` | `tls` | general | low | `hybrid-kem-v2 (TLS 1.3 hybrid KEM, e.g. X25519MLKEM768)` |
+| `tls_legacy_config` | `tls-legacy` | protocol | high | `TLS 1.3 with X25519MLKEM768 hybrid key exchange` |
+| `jwt_config` | `jwt` | general | medium | `ml-dsa-65 (post-quantum JWT or hybrid JOSE)` |
+| `ssh_config` | `ssh` | protocol | high | `ML-DSA-65 host keys + mlkem768x25519-sha256 KEX` |
+| `manifest_dependency` | mapped per package (`rsa`, `ecdsa`, `secp256k1`, `ed25519`, `jwt`, `crypto-dependency`) | dependency | high/medium | per-scheme replacement (see below) |
+| `obsolete_hybrid_draft` | `obsolete-hybrid` | general | medium | `X25519MLKEM768` |
+| `kyber_draft` | `kyber-draft` | general | medium | `ML-KEM-768 (FIPS 203) / hybrid-kem-v2` |
+| `dilithium_draft` | `dilithium-draft` | general | medium | `ML-DSA-65 (FIPS 204)` |
 
-Patterns cover Python, Solidity, JavaScript/TypeScript, Go, Rust and other text files. Rules are
-regex-based and heuristic: they can flag comments/docs and can miss custom, obfuscated or
-manifest-only crypto.
+Patterns cover Python, Solidity, JavaScript/TypeScript, Go, Rust and other text files. On top of
+the line regexes, context-aware detectors inspect:
+
+- **Dependency manifests** (`package.json`, `requirements*.txt`, `pyproject.toml`, `setup.py`,
+  `setup.cfg`, `Pipfile`, `Cargo.toml`, `go.mod`, `Gemfile`, `composer.json`, `pom.xml`,
+  `build.gradle*`, `pubspec.yaml`, `vcpkg.json`, `conanfile.*`): crypto packages (`rsa`, `ecdsa`,
+  `elliptic`, `secp256k1`, `ed25519`/`ed25519-dalek`/`libsodium`/`tweetnacl`/`pynacl`,
+  `pyjwt`/`jsonwebtoken`/`joserfc`/`authlib`/`python-jose`/`jwcrypto`/`jose`, `cryptography`,
+  `pycryptodome*`, `pyopenssl`, `openssl`/`ring`/`rustls`/`native-tls`/`node-forge`/`crypto-js`/
+  `bouncycastle`/`bcprov`, `golang.org/x/crypto`, ...) are inventoried into `manifest_packages`
+  and reported as `manifest_dependency` with `category: "dependency"` and `detail: <package>`.
+  Schemes not in `QUANTUM_BROKEN` (`crypto-dependency`, `kyber-draft`, `dilithium-draft`,
+  `obsolete-hybrid`) report `quantum_broken: false` while still carrying a severity.
+- **SSH configuration/keys**: `ssh-rsa`, `ssh-dss`, `ssh_host_dsa_key`, `ssh_host_rsa_key`,
+  `id_dsa`, `id_rsa`, `diffie-hellman-group*`, `curve25519-sha256`, `rsa-sha2-*` and cert variants
+  are reported as `ssh_config`/`ssh`.
+- **Legacy TLS/SSL**: `TLSv1`, `TLS 1.0`, `TLS 1.1`, `SSLv2`, `SSLv3`, `PROTOCOL_TLSv1*` are
+  reported as `tls_legacy_config`/`tls-legacy` (TLS 1.3 is not flagged as legacy).
+- **JWT configuration**: `alg`/`algorithm` set to `RS*`, `ES*`, `PS*` or `EdDSA` is reported as
+  `jwt_config` when a generic `jwt` rule did not already match the line.
+- **Obsolete draft PQC names**: `X25519Kyber768Draft00`/`X25519Kyber768` (`obsolete-hybrid`),
+  draft `Kyber512/768/1024` (`kyber-draft`) and draft `Dilithium2..5` (`dilithium-draft`).
+
+Rules do not double-count the same scheme on one line: SSH spans win over generic algorithm
+tokens (so `ssh-rsa` is an `ssh` finding), manifest dependencies take precedence over generic
+tokens in the same manifest line, and context rules skip schemes already matched by a generic
+rule on that line. Rules are still heuristic: they can flag comments/docs and can miss custom,
+obfuscated or compiled crypto.
 
 Each finding contains:
 
-- `rule`, `scheme`, `category`, `severity`, `quantum_broken`
+- `rule`, `scheme`, `category`, `severity`, `quantum_broken`, `detail`
 - `file` (repo-relative when scanning a directory), `line`, `code`
 - `message`, `recommendation`, `migration_target`
 
@@ -279,8 +319,38 @@ The scan report contains:
 
 - `status`, `scanned`, `scanned_at`, `files_scanned`, `finding_count`
 - `quantum_risk` (highest severity or `none`), `quantum_broken_count`
-- `findings`, `schemes_detected`, `categories_detected`
+- `findings`, `schemes_detected`, `categories_detected`, `manifest_packages`
 - `summary`: `by_scheme`, `by_category`, `by_severity`
+
+## CBOM, SARIF and CI gating
+
+`pqc scan` and `pqc plan` accept three optional machine-readable integration flags:
+
+```bash
+python -m civilization pqc scan . --output report.json \
+  --cbom cbom.json --sarif results.sarif --fail-on high --json
+python -m civilization pqc plan . --output plan.json \
+  --cbom cbom.json --sarif results.sarif --fail-on critical --json
+```
+
+- `--cbom <path>` writes a **CycloneDX 1.6 Cryptography Bill of Materials**:
+  `bomFormat: "CycloneDX"`, `specVersion: "1.6"`, `metadata` (timestamp, tool component
+  `cloud-civilization` with the package version, target component, scan properties),
+  `components` containing one `cryptographic-asset` per detected scheme (with `cryptoProperties`
+  algorithm/protocol details, evidence occurrences and custom properties for severity,
+  `quantumBroken`, migration target and finding count) plus one `library` component per
+  `manifest_packages` entry, and `vulnerabilities` (`CC-PQC-0001`, ...) with severity ratings,
+  `affects` references and file/line/scheme/rule properties.
+- `--sarif <path>` writes **SARIF 2.1.0**: one rule per rule id (`shortDescription`,
+  `fullDescription`, markdown `help`, `defaultConfiguration.level`, scheme/category properties)
+  and one result per finding with level mapping (`critical`/`high` -> `error`,
+  `medium` -> `warning`, `low` -> `note`), `locations` (`uri` with forward slashes and
+  `%SRCROOT%`, `startLine`, snippet), `partialFingerprints.cloudCivilizationFindingV1` and PQC
+  properties.
+- `--fail-on {never,any,low,medium,high,critical}` (default `never`) exits `1` when any finding
+  meets or exceeds the threshold (`any` = at least one finding). Outputs are still written and
+  the JSON report includes `fail_on`, `failed_on`, `cbom`/`sarif` paths, `sarif_rules` and
+  `sarif_results`; the gate is advisory automation, not a substitute for human review.
 
 ## Migration planner
 
@@ -288,11 +358,43 @@ The scan report contains:
 
 - `migrations`: one entry per detected scheme, sorted critical -> high -> medium -> low, with
   `scheme`, `replacement`, `priority`, `quantum_broken`, `finding_count`, `categories`,
-  `description` and a code `example`.
+  `description` and a backend-aware code `example`.
 - `recommended_address_scheme`: `ml-dsa-65`.
-- `recommended_kem`: `hybrid-kem`.
+- `recommended_kem`: `hybrid-kem` (kept for backward compatibility);
+  `recommended_kem_v2`: `hybrid-kem-v2`; `recommended_tls_group`: `X25519MLKEM768`.
+- `manifest_packages`: dependency packages inventoried from manifests.
 - `steps`: a six-step hybrid transition checklist (inventory, generate keys, parallel classical
   + PQC transition, derive PQ addresses, wrap custodial keys, test round-trip/tamper/determinism).
+
+Newer scheme mappings include `tls` -> `hybrid-kem-v2 (TLS 1.3 hybrid KEM, e.g.
+X25519MLKEM768)`, `tls-legacy` -> `TLS 1.3 with X25519MLKEM768 hybrid key exchange`, `ssh` ->
+`ML-DSA-65 host keys + mlkem768x25519-sha256 KEX`, `obsolete-hybrid` -> `X25519MLKEM768`,
+`kyber-draft` -> `ML-KEM-768 (FIPS 203) / hybrid-kem-v2`, `dilithium-draft` -> `ML-DSA-65
+(FIPS 204)` and `crypto-dependency` -> review/upgrade the dependency for PQC support.
+
+## Benchmarks (`pqc bench`)
+
+`pqc bench` runs a small wall-clock microbenchmark of key generation and sign/verify or
+encapsulate/decapsulate operations:
+
+```bash
+python -m civilization pqc bench --quick --json
+python -m civilization pqc bench --backend reference --scheme ml-dsa-65 \
+  --scheme hybrid-kem-v2 --iterations 5 --json
+```
+
+- `--scheme` is repeatable (default: `ml-dsa-65`, `ml-kem-768`, `hybrid-kem-v2`); `pq-ots` is
+  rejected because it is single-use.
+- `--iterations` must be between `1` and `100` (default `3`); `--quick` forces a single
+  iteration. `--backend` follows the same backend policy as other commands.
+- The report contains `status`, `action: "bench"`, `benchmarked_at`, `requested_backend`,
+  `iterations`, `quick`, `note` and `results`: one entry per scheme with `scheme`, `kind`,
+  resolved `backend`, `iterations`, `hedged` (signature schemes) and `operations` (`keygen`,
+  `sign`/`verify` or `encapsulate`/`decapsulate`), each with `total_ms`, `mean_ms` and
+  `ops_per_second`.
+- Benchmarks are wall-clock measurements in Python only: they are noisy, are **not** a
+  side-channel or constant-time evaluation, and the reference backend is not constant-time or
+  audited. Do not use these numbers as security evidence.
 
 ## Work Order scaffold and signing
 
@@ -383,6 +485,11 @@ succeeds when any trusted ML-DSA key and any trusted Ed25519 key validate). v1 s
 rejected when Ed25519 trust keys are configured (`require_hybrid` is inferred from their presence)
 so a downgrade to ML-DSA-only cannot silently bypass hybrid verification. v1 error messages are
 preserved for existing automation.
+
+Verification reports include `public_key_fingerprint` (the key that verified the ML-DSA
+component), `ed25519_public_key_fingerprint` for v2, `trusted_key_fingerprints` (all configured
+ML-DSA trust keys) and `trusted_ed25519_key_fingerprints` (all configured Ed25519 trust keys, or
+`[]` for v1). Raw-file `pqc verify` reports the signer `public_key_fingerprint` as well.
 
 `build`, `orchestrate`, `resume`/`retry` and `publish` accept repeatable
 `--workorder-pubkey <public.json>` and `--workorder-ed25519-pubkey <public.json>` flags, or the
@@ -528,8 +635,13 @@ keys.
 - Default policy is backward compatible and permissive; production deployments should enable
   `require_native_backend` (or an `allowed_backends` restriction), `allow_reference_dem = false`,
   `require_signed_workorders = true` and consider `allow_pq_ots = false`.
-- The scanner is regex-based; it skips binaries/build/vendor directories and can miss custom or
-  manifest-only crypto and can flag documentation/comments.
+- The scanner combines line regexes with manifest/config/SSH/TLS/obsolete-draft detectors; it
+  still skips binaries/build/vendor directories, can miss custom, obfuscated or compiled crypto,
+  and can flag documentation/comments. Manifest package matching is name-based inventory, not a
+  dependency vulnerability or version audit. CBOM/SARIF outputs inherit these heuristic limits.
+- `pqc bench` is a wall-clock Python microbenchmark only; results are noisy, not a side-channel
+  evaluation, and say nothing about constant-time behavior or production throughput of native
+  libraries.
 - PQC artifacts are advisory and never bypass the Builder, Reviewer or human approval gates.
   Work Order signature enforcement is opt-in via a trust anchor or policy; without either,
   signatures are reported as unverified.

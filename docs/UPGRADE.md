@@ -39,6 +39,26 @@ existing 0.8.0 commands and key files keep working.
    `.[dev,pqc,crypto]`. The default test job remains dependency-free. This is regression testing,
    not ACVP/CAVP certification.
 8. **New command**: `pqc keygen-ed25519`. Existing commands remain unchanged.
+9. **Richer scanner and CI artifacts**: `pqc scan`/`pqc plan` now detect dependency manifests
+   (`manifest_packages` + `manifest_dependency` findings), SSH config/keys (`ssh_config`), legacy
+   TLS/SSL (`tls_legacy_config`), classical JWT configs (`jwt_config`) and obsolete draft names
+   (`obsolete_hybrid_draft`, `kyber_draft`, `dilithium_draft`). Existing line rules and their
+   counts are unchanged. The `tls` migration target now recommends `X25519MLKEM768` instead of
+   the obsolete `X25519Kyber768Draft00`. New optional flags `--cbom <path>` (CycloneDX 1.6),
+   `--sarif <path>` (SARIF 2.1.0) and `--fail-on {never,any,low,medium,high,critical}` (exit `1`
+   on matching findings, outputs still written) work on both `scan` and `plan`; JSON reports gain
+   additive fields `fail_on`, `failed_on`, `cbom`, `sarif`, `sarif_rules`, `sarif_results`.
+10. **New command**: `pqc bench [--backend ...] [--scheme <scheme> ...] [--iterations N]
+    [--quick] [--json]` runs a wall-clock microbenchmark (default `ml-dsa-65`, `ml-kem-768`,
+    `hybrid-kem-v2`; iterations `1..100`, default `3`; `--quick` forces `1`; `pq-ots` rejected).
+    Results are noisy timing measurements only, not a side-channel/constant-time evaluation, and
+    obey the same backend policy.
+11. **Verification fingerprints**: `pqc verify-workorder` / `verify_workorder_file` results now
+    also include `trusted_key_fingerprints` and `trusted_ed25519_key_fingerprints` (configured
+    trust keys, empty list for Ed25519 on v1); `public_key_fingerprint` (and
+    `ed25519_public_key_fingerprint` for v2) continue to identify the key that verified. Raw
+    `pqc sign`/`verify` reports include `public_key_fingerprint`. Additive only.
+12. **Version**: package version is now `0.9.0`.
 
 ## Upgrading to 0.8.0 (from 0.7.0)
 
