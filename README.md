@@ -2,527 +2,786 @@
 
 > **A human-gated autonomous repair pipeline for GitHub repositories.**
 >
-> یک خط لوله‌ی ترمیم خودکار و انسان‌محور برای مخازن گیت‌هاب
+> یک خط لولهٔ ترمیم خودکار و انسان‌محور برای مخازن گیت‌هاب
 
 [![CI](https://github.com/rahimira2/cloud-civilization/actions/workflows/ci.yml/badge.svg)](https://github.com/rahimira2/cloud-civilization/actions/workflows/ci.yml)
 [![Release](https://github.com/rahimira2/cloud-civilization/actions/workflows/release.yml/badge.svg)](https://github.com/rahimira2/cloud-civilization/actions/workflows/release.yml)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Code style: ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
-[![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)](pyproject.toml)
 [![PyPI](https://img.shields.io/pypi/v/cloud-civilization.svg)](https://pypi.org/project/cloud-civilization/)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+[![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Code style: ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+
+**Cloud Civilization turns declared, auditable Work Orders into tested pull requests — and stops at a human gate before anything is pushed.** It automates the mechanical parts (discovery, cloning, structural analysis, applying changes, running verification, reviewing, packaging a PR) while keeping human or agent judgment over *what* to change and *when* to publish.
+
+It also ships a dependency-free **post-quantum cryptography (PQC)** toolkit: a scanner, migration planner, buildable Work Order scaffold, and real key/address/signature/encrypted-envelope operations with optional native backends.
+
+> **خلاصه فارسی:** کلود سیویلیزیشن یک خط لولهٔ ترمیم خودکار و انسان‌محور برای مخازن GitHub است که تغییرات را از روی «Work Order»های قابل‌حسابرسی اعمال می‌کند، تست می‌گیرد و همیشه پیش از انتشار در دروازهٔ انسانی متوقف می‌شود. این پروژه همچنین یک جعبه‌ابزار پساکوانتومی بدون وابستگی اجباری برای اسکن، برنامهٔ مهاجرت و عملیات کلید، امضا و پوشش رمزنگاری‌شده ارائه می‌دهد.
 
 ---
 
-## 🎯 What Is This?
+## Table of Contents
 
-Cloud Civilization is an **experimental multi-agent automation system** that turns "help wanted" issues into production-ready Pull Requests — with a human in the loop at every critical decision point.
+- [What Is Cloud Civilization](#what-is-cloud-civilization)
+- [Current Release](#current-release)
+- [Proven Results](#proven-results)
+- [Quick Start](#quick-start)
+- [How It Works](#how-it-works)
+- [Workflow Guide](#workflow-guide)
+- [Command Reference](#command-reference)
+- [Configuration and Environment](#configuration-and-environment)
+- [Work Orders](#work-orders)
+- [Post-Quantum Cryptography](#post-quantum-cryptography)
+- [Workspace and Repository Layout](#workspace-and-repository-layout)
+- [Safety Model](#safety-model)
+- [Notifications and Container Sandbox](#notifications-and-container-sandbox)
+- [Testing and CI](#testing-and-ci)
+- [Limitations (Honest and Complete)](#limitations-honest-and-complete)
+- [FAQ](#faq)
+- [Reference Deployment and Scheduled Autonomy](#reference-deployment-and-scheduled-autonomy)
+- [Contributing](#contributing)
+- [Documentation](#documentation)
+- [License](#license)
+- [Links](#links)
 
-```mermaid
-flowchart LR
-    S[SCOUT<br/>gh search] -->|candidate repos| A[ARCHITECT<br/>clone + graphify + scan]
-    A -->|Completion Blueprint| H[HUMAN / AGENT<br/>writes Work Order]
-    H -->|workorder.json| B[BUILDER<br/>apply + verify + commit]
-    B -->|branch + patch| R[REVIEWER<br/>diff scan + test commands]
-    R -->|REQUEST_CHANGES| B
-    R -->|APPROVE| G{HUMAN GATE<br/>awaiting_human_approval}
-    G -->|publish --approved| P[PUBLISHER<br/>fork + push + PR]
-    P --> PR[Pull Request]
-    A -.-> M[(Collective Memory)]
-    B -.-> M
-    R -.-> M
-    P -.-> M
-    L[LOOP / scheduler] -.-> S
-    L -.-> A
-```
+---
 
-### The Core Idea
+## What Is Cloud Civilization
+
+Cloud Civilization is an experimental multi-agent repair pipeline plus a deterministic Python CLI (`python -m civilization`, console script `civilization`). Agents or humans investigate repositories and declare a repair as a **Work Order**; the package executes that contract safely, tests it, audits it, and prepares a Pull Request for human approval.
 
 | What most automation does | What Cloud Civilization does |
 | :--- | :--- |
 | Generates code with LLMs | **Executes declared, auditable Work Orders** |
-| Pushes directly to `main` | **Stops at human gate** — never pushes autonomously |
+| Pushes directly to `main` | **Stops at a human gate** — never pushes autonomously |
 | Black-box changes | **Full traceability**: Blueprint → Work Order → Patch → Review → PR |
-| One-shot runs | **Resumable pipeline** with per-target locks and state machine |
-| No memory | **Collective memory** of lessons, feedback, and patterns across runs |
+| One-shot runs | **Resumable pipeline** with per-target locks and a validated state machine |
+| No memory | **Collective memory** of lessons, PR feedback, and patterns across runs |
+| Ignores cryptography inventory | **PQC scan, plan, CBOM/SARIF, signed Work Orders, and reference crypto operations** |
 
 > **Philosophy:** Deterministic automation for the mechanical parts; human/agent judgment for the creative parts. The Python package executes and audits — it does not "invent" repairs.
 
+**What it is not:** a sandbox/VM replacement, a proof of correctness, an LLM, a package-update bot, or a production HSM. See [Limitations (Honest and Complete)](#limitations-honest-and-complete).
+
 ---
 
-## 📦 Current Release: **v0.9.0**
+## Current Release
+
+**v0.9.0 — PQC Hardening** · released **2026-12-26**
+
+- PyPI: [cloud-civilization 0.9.0](https://pypi.org/project/cloud-civilization/0.9.0/) (wheel + sdist)
+- GitHub: [Release v0.9.0](https://github.com/rahimira2/cloud-civilization/releases/tag/v0.9.0)
+- Changelog: [`CHANGELOG.md`](CHANGELOG.md) · Upgrade notes: [`docs/UPGRADE.md`](docs/UPGRADE.md)
+
+### Release Highlights
+
+- **PQC policy and hardening** — `[pqc]` configuration (`require_native_backend`, `allowed_backends`, `require_signed_workorders`, `allow_reference_dem`, `allow_pq_ots`), global `--require-native` / `--allow-reference` overrides, fail-closed backend resolution, strict bounded JSON/base64 parsing, atomic symlink-safe writes, and optional encrypted v2 key files (`scrypt`/Argon2id + AES-256-GCM, passphrase via `CLOUD_CIVILIZATION_KEY_PASSPHRASE`).
+- **Hybrid KEM v2 and envelope v2** — `hybrid-kem-v2` uses an X-Wing-style transcript-binding combiner with weak-X25519 rejection (address version 7); envelope v2 binds version, scheme, backend, AEAD, KDF, recipient fingerprint, ephemeral key, and KEM ciphertext; v1 envelopes still decrypt.
+- **Hybrid Work Order signatures and hedged signing** — `pqc keygen-ed25519`, `cloud-civilization/workorder-signature/v2` with ML-DSA + Ed25519 over the same digest, repeatable ML-DSA/Ed25519 trust anchors for key rotation, fail-closed hybrid enforcement and v1 downgrade rejection; `--hedged` randomized ML-DSA signing with honest reporting.
+- **Vector and differential testing** — a small NIST ACVP FIPS 203/204 known-answer vector subset (`tests/vectors/acvp_kat.json`) and cross-backend differential tests run in a separate `native-pqc` CI job; this is regression testing, **not** ACVP/CAVP certification.
+- **Richer scanner and CI artifacts** — dependency-manifest inventory, SSH config/key, legacy TLS/SSL, classical JWT algorithm config, and obsolete draft PQC name detectors; CycloneDX 1.6 CBOM (`--cbom`), SARIF 2.1.0 (`--sarif`), and `--fail-on` severity gating on `pqc scan`/`pqc plan`.
+- **Benchmarks** — `pqc bench` wall-clock microbenchmarks for keygen/sign/verify and KEM operations (not a side-channel or constant-time evaluation).
+- **Release automation** — tag-triggered or manually dispatched release workflow with verification, wheel/sdist smoke tests, provenance attestation, PyPI publishing (Trusted Publishing or `PYPI_API_TOKEN` fallback), and GitHub Release assets.
+
+### Version History
 
 | Version | Codename | Focus |
 | :--- | :--- | :--- |
-| **v0.9.0** | **PQC Hardening** | PQC policy + encrypted keys, ACVP KAT subset/differential tests, `hybrid-kem-v2` + envelope v2, hybrid ML-DSA + Ed25519 Work Orders, hedged signing, manifest/config/SSH/TLS scanner rules, CycloneDX CBOM + SARIF + `--fail-on`, `pqc bench` |
-| v0.8.0 | Trust & Reproducibility | Docs checks, Work Order linting, release/package install verification, Windows CI, commit/Work-Order-bound review approval, safe local demo, `.civilization.toml` config + structured errors |
-| v0.7.0 | PQC Operations | Native backends (`pqcrypto`/PQClean, `oqs`/liboqs) with reference fallback; file-based keygen, addresses, signatures, authenticated KEM envelopes; ML-DSA-signed Work Orders enforced by Builder/Publisher via trust anchor |
+| **v0.9.0** | **PQC Hardening** | PQC policy + encrypted keys, ACVP KAT subset + differential tests, `hybrid-kem-v2` + envelope v2, hybrid ML-DSA + Ed25519 Work Orders, hedged signing, manifest/config/SSH/TLS scanner rules, CycloneDX CBOM + SARIF + `--fail-on`, `pqc bench` |
+| v0.8.0 | Trust & Reproducibility | Docs checks, Work Order linting, release and package-install verification, Windows CI, commit/Work-Order-bound review approval, safe local demo, `.civilization.toml`, structured errors and logs |
+| v0.7.0 | PQC Operations | Native backends (`pqcrypto`/PQClean, `oqs`/liboqs) with reference fallback; file-based keygen, addresses, signatures, authenticated KEM envelopes; ML-DSA-signed Work Orders enforced by Builder/Publisher when trust anchors are configured |
 | v0.6.0 | PQC Foundation | Quantum-vulnerability scanner, migration planner, scaffold generator (`pqc scan\|plan\|draft\|fix`), reference toolkit |
 | v0.5.0 | Focus Mode | Single-project focus, workspace locks, resume/cleanup |
 | v0.4.0 | Draft Assistant | Draft skeleton + context pack, deeper review, Docker/Podman sandbox, categorized lessons, PR feedback, HTML reports, webhook/Telegram |
 
-👉 **[Full Changelog](CHANGELOG.md)** | 👉 **[Upgrade Guide](docs/UPGRADE.md)**
+👉 **[Full Changelog](CHANGELOG.md)** · **[Upgrade Guide](docs/UPGRADE.md)**
 
 ---
 
-## 🏆 Proven Results
+## Proven Results
 
-Seven upstream Pull Requests produced by the reference deployment — each traceable to a Work Order under [`workorders/`](workorders/):
+Seven upstream Pull Requests produced by the reference deployment — each traceable to a checked-in Work Order under [`workorders/`](workorders/):
 
-| Repository | PR | Focus |
-| :--- | :--- | :--- |
-| `cli/cli` | [#15397](https://github.com/cli/cli/pull/15397) | Validate full 40-char SHA, clarify help, add regression test |
-| `ddo/fast` | [#28](https://github.com/ddo/fast/pull/28) | Fix unit flag validation, harden concurrency, add tests/CI |
-| `epalmans/helpwanted` | [#2](https://github.com/epalmans/helpwanted/pull/2) | Harden dependency URL parsing, add tests/CI |
-| `frozzare/helpwanted` | [#1](https://github.com/frozzare/helpwanted/pull/1) | Modernize to Go modules, fix queries, add tests/CI |
-| `laurandarius/Issues-Hunt` | [#8](https://github.com/laurandarius/Issues-Hunt/pull/8) | Extract search helpers, add tests, CI, license |
-| `m0nt4ld0/crucigrama` | [#61](https://github.com/m0nt4ld0/crucigrama/pull/61) | Fix print/view-answers bugs, add tests/CI/license |
-| `ShinNoNoir/twitterwebsearch` | [#17](https://github.com/ShinNoNoir/twitterwebsearch/pull/17) | Modernize to Python 3, handle non-JSON, add tests/CI |
+| Repository | PR | Focus | Work Order |
+| :--- | :--- | :--- | :--- |
+| `cli/cli` | [#15397](https://github.com/cli/cli/pull/15397) | Validate full 40-char SHA, clarify help, add regression test | [`cli-cli`](workorders/cli-cli/workorder.json) |
+| `ddo/fast` | [#28](https://github.com/ddo/fast/pull/28) | Fix unit flag validation, harden concurrency, add tests/CI | [`ddo-fast`](workorders/ddo-fast/workorder.json) |
+| `epalmans/helpwanted` | [#2](https://github.com/epalmans/helpwanted/pull/2) | Harden dependency URL parsing, add tests/CI | [`epalmans-helpwanted`](workorders/epalmans-helpwanted/workorder.json) |
+| `frozzare/helpwanted` | [#1](https://github.com/frozzare/helpwanted/pull/1) | Modernize to Go modules, fix queries, add tests/CI | [`frozzare-helpwanted`](workorders/frozzare-helpwanted/workorder.json) |
+| `laurandarius/Issues-Hunt` | [#8](https://github.com/laurandarius/Issues-Hunt/pull/8) | Extract search helpers, add tests, CI, license | [`laurandarius-Issues-Hunt`](workorders/laurandarius-Issues-Hunt/workorder.json) |
+| `m0nt4ld0/crucigrama` | [#61](https://github.com/m0nt4ld0/crucigrama/pull/61) | Fix print/view-answers bugs, add tests/CI/license | [`m0nt4ld0-crucigrama`](workorders/m0nt4ld0-crucigrama/workorder.json) |
+| `ShinNoNoir/twitterwebsearch` | [#17](https://github.com/ShinNoNoir/twitterwebsearch/pull/17) | Modernize to Python 3, handle non-JSON, add tests/CI | [`ShinNoNoir-twitterwebsearch`](workorders/ShinNoNoir-twitterwebsearch/workorder.json) |
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ### Prerequisites
 
 | Tool | Required? | Purpose |
 | :--- | :---: | :--- |
-| Python 3.10+ | ✅ | Runtime |
+| Python 3.10+ | ✅ | Runtime (CI runs Python 3.10 and 3.12 on Ubuntu and Windows) |
 | Git | ✅ | Repository operations |
-| [GitHub CLI (`gh`)](https://cli.github.com/) | ✅ | Search, auth, PR operations |
-| `graphify` CLI | ⭕ | Graph-backed analysis (falls back to `git clone`) |
-| Docker / Podman | ⭕ | `--container-sandbox` isolation |
+| [GitHub CLI (`gh`)](https://cli.github.com/) | ✅ for GitHub commands | `gh auth login`; search, clone helpers, fork/PR operations, PR feedback |
+| `graphify` CLI | ⭕ optional | Graph-backed analysis (falls back to `git clone` + structural scan) |
+| Docker or Podman | ⭕ optional | `--container-sandbox` isolation |
+| `pqcrypto` / `oqs` / `cryptography` | ⭕ optional | Native PQC backends, AES-256-GCM, Ed25519, encrypted keys |
+
+Offline commands such as `demo`, `pqc`, `workorder lint`, `doccheck`, and `config show` do not need `gh` or network access.
 
 ### Installation
 
 ```bash
-# 1. Clone
+# Option A: install from PyPI (zero mandatory runtime dependencies)
+python -m pip install cloud-civilization
+civilization --help
+
+# Option B: editable clone for development (includes pytest + ruff)
 git clone https://github.com/rahimira2/cloud-civilization.git
 cd cloud-civilization
-
-# 2. Install in development mode (includes test deps)
 python -m pip install -e ".[dev]"
-
-# 3. Optional: native PQC backend + AES-256-GCM / X25519 helpers
-python -m pip install -e ".[pqc,crypto]"
-
-# 4. Verify
 python -m civilization doctor
+
+# Optional native PQC backend and crypto helpers (never required for core or CI)
+python -m pip install -e ".[pqc,crypto]"                # local checkout
+python -m pip install "cloud-civilization[pqc,crypto]"  # PyPI install
 ```
 
-> **Zero mandatory runtime dependencies** (`dependencies = []` in `pyproject.toml`). Without optional extras, PQC operations use the pure-Python reference fallback.
+> **Zero mandatory runtime dependencies** — `dependencies = []` in [`pyproject.toml`](pyproject.toml). Without extras, PQC operations use the pure-Python reference fallback.
 
 ### Run Without Installing
 
+From the repository root:
+
 ```bash
 python -m civilization --help
+python -m civilization doctor
 ```
 
 ### Safe Local Demo (No GitHub, No Push)
 
 ```bash
-# Creates a synthetic repo in a throwaway workspace, applies a Work Order,
-# runs tests + Reviewer, and writes HTML reports. Never configures a remote.
+# Creates a synthetic repo in a throwaway workspace, applies a Work Order with
+# the real Builder, runs tests + Reviewer, and writes HTML reports.
 python -m civilization demo --workspace /tmp/civilization-demo
 python -m civilization demo --workspace /tmp/civilization-demo --json
-
-# Re-running in the same workspace is allowed only for demo-generated directories.
 ```
+
+The demo never configures a remote or pushes. Re-running in the same workspace is allowed only for demo-generated directories (it refuses to overwrite non-demo directories).
 
 ---
 
-## 🔄 Complete Workflow (10 Steps)
+## How It Works
 
-### 0️⃣ Doctor — Environment Diagnostics
+```mermaid
+flowchart LR
+    S[SCOUT<br/>gh search] -->|candidate repos| A[ARCHITECT<br/>clone + graphify + scan]
+    A -->|Completion Blueprint| H[HUMAN or AGENT<br/>authors Work Order]
+    H -->|workorder.json| B[BUILDER<br/>apply + verify + commit]
+    B -->|branch + patch| R[REVIEWER<br/>diff + full-file scan + tests]
+    R -->|REQUEST_CHANGES| B
+    R -->|APPROVE| G{HUMAN GATE<br/>awaiting_human_approval}
+    G -->|publish --approved| P[PUBLISHER<br/>fork + force-with-lease + PR]
+    P --> PR[Pull Request]
+    Q[PQC toolkit<br/>scan + plan + signed Work Orders] -.-> H
+    A -.-> M[(Collective Memory)]
+    B -.-> M
+    R -.-> M
+    P -.-> M
+    L[LOOP or scheduler] -.-> S
+    L -.-> A
+```
+
+**The deterministic boundary**
+
+| Concern | Owner |
+| :--- | :--- |
+| Decide *what* to repair and write the Work Order | Human or agent |
+| Validate, apply, verify, roll back, commit, patch | Builder (deterministic) |
+| Scan changed files, run tests, return a verdict | Reviewer (deterministic heuristics + commands) |
+| Enforce state machine, locks, resume, stop at human gate | Orchestrator (deterministic) |
+| Push branch and open/update PR | Publisher **after explicit approval and all gates** |
+| PQC inventory, migration plan, signed Work Order | PQC toolkit (advisory artifacts, same gates still apply) |
+
+---
+
+## Workflow Guide
+
+### Step 0 — Doctor and Config
+
 ```bash
 python -m civilization doctor
-# Checks: Python, git, gh, gh auth, graphify, Docker/Podman, workspace, memory, Work Order validity, PQC backend self-test
+python -m civilization config show
 ```
 
-### 1️⃣ Scout — Find Candidates
+`doctor` checks Python, Git, `gh`, `gh auth`, `graphify`, optional container engine, workspace, memory, Work Order validity, and runs a quick backend-aware PQC self-test. `config show [--json]` prints the effective `.civilization.toml` configuration with secrets masked.
+
+### Step 1 — Scout Candidates
+
 ```bash
 python -m civilization scout --query "label:help-wanted" --limit 5
-# Outputs candidate repositories as JSON
+python -m civilization scout --query "label:help-wanted" --limit 5 --json
 ```
 
-### 2️⃣ Architect — Analyze a Target
+Searches GitHub via `gh search repos` and prints candidate repositories. Scout failures are logged and return an empty result.
+
+### Step 2 — Analyze a Target (Architect)
+
 ```bash
 python -m civilization analyze https://github.com/<owner>/<repo> --name <short-name>
-# Clones, extracts graph (if graphify available), runs structural scan
-# Writes: workspace/<short-name>-blueprint.json + workspace/<short-name>-context/
 ```
 
-### 3️⃣ Draft Assistant — Work Order Skeleton (Optional)
+Clones the repository into `workspace/<short-name>/`, runs `graphify` when available (otherwise falls back to a git clone + structural scan), detects gaps/stubs/TODOs, and writes:
+
+- `workspace/<short-name>-blueprint.json` — summary, statistics, identified gaps, proposed steps, evidence, graph signals, and relevant lessons.
+- `workspace/<short-name>/graphify-out/graph.json` — optional structural graph.
+
+### Step 3 — Draft Assistant (Optional)
+
 ```bash
 python -m civilization draft <short-name>
-# Writes: workspace/<short-name>-workorder-draft.json + <short-name>-context-pack.md
-# Includes relevant lessons and stored PR feedback (unless --no-feedback)
-# Human/agent then writes the final Work Order at workorders/<short-name>/workorder.json
+python -m civilization draft <short-name> --no-feedback
 ```
 
-### 3b) Post-Quantum Cryptography — Scan, Plan & Real Operations
+Writes a Work Order skeleton to `workspace/<short-name>-workorder-draft.json` (`files: []`, `commands: []`, `draft: true`, `pr_draft: true`, plus context) and a Markdown context pack to `workspace/<short-name>-context-pack.md` (gaps, steps, evidence, relevant lessons, PR feedback unless `--no-feedback`, and PQC scan/plan context when artifacts exist).
+
+A human or agent then writes the final Work Order at `workorders/<short-name>/workorder.json`.
+
+### Step 4 — Author and Validate the Work Order
+
 ```bash
-# ─── Backends & Self-Test ───────────────────────────────────────────────
-python -m civilization pqc backend [--json]
-python -m civilization pqc selftest [--quick] [--backend auto|native|reference|pqcrypto|oqs] [--json]
+# Structural + path + template + size/protected-file validation; no clone, no execution
+python -m civilization workorder lint workorders/<short-name>/workorder.json --json
 
-# ─── Keys, Addresses, Signatures, Authenticated Envelopes ──────────────
-python -m civilization pqc keygen --scheme ml-dsa-65 --out keys --name wallet [--backend auto] [--encrypt --kdf scrypt] [--json]
-python -m civilization pqc keygen-ed25519 --out keys --name signer-ed [--encrypt] [--json]
-python -m civilization pqc address --key keys/wallet.public.json [--hrp pqc] [--json]
-python -m civilization pqc address --decode pqc1... [--json]
-python -m civilization pqc sign --key keys/wallet.secret.json --input tx.bin --output tx.sig [--context wallet] [--hedged] [--json]
-python -m civilization pqc verify --key keys/wallet.public.json --input tx.bin --signature tx.sig [--context wallet] [--json]
-python -m civilization pqc keygen --scheme hybrid-kem-v2 --out keys --name vault [--json]
-python -m civilization pqc encrypt --key keys/vault.public.json --input secret.bin --output envelope.json [--aad text] [--aead auto|aes-256-gcm|reference-dem] [--envelope-version auto|1|2] [--json]
-python -m civilization pqc decrypt --key keys/vault.secret.json --input envelope.json --output secret.bin [--aad text] [--json]
-
-# ─── Signed Migration Work Orders ──────────────────────────────────────
-python -m civilization pqc draft <path> [--output workorder.json] [--sign-key keys/wallet.secret.json] [--ed25519-key keys/signer-ed.secret.json] [--hedged] [--json]
-python -m civilization pqc fix <path> ...                    # alias for draft
-python -m civilization pqc sign-workorder workorder.json --key keys/wallet.secret.json [--ed25519-key keys/signer-ed.secret.json] [--hedged] [--json]
-python -m civilization pqc verify-workorder workorder.json --key keys/wallet.public.json [--key old.public.json] [--ed25519-key keys/signer-ed.public.json] [--json]
-
-# ─── Scan & Migration Plan ─────────────────────────────────────────────
-python -m civilization pqc scan <path> [--output report.json] [--cbom cbom.json] [--sarif results.sarif] \
-  [--fail-on never|any|low|medium|high|critical] [--json]
-python -m civilization pqc plan <path> [--output plan.json] [--cbom cbom.json] [--sarif results.sarif] \
-  [--fail-on never|any|low|medium|high|critical] [--json]
-python -m civilization pqc bench [--backend auto|native|reference|pqcrypto|oqs] [--scheme <scheme> ...] \
-  [--iterations 3] [--quick] [--json]
-```
-👉 **Deep dive:** [`docs/PQC.md`](docs/PQC.md) — backends, key files, scanner rules, planner, signed Work Orders, reference toolkit, integrations, production guidance, honest limitations.
-
-### 4️⃣ Builder — Validate & Execute
-```bash
-# Validate structure and template paths without cloning or executing anything
-python -m civilization workorder lint workorders/<short-name>/workorder.json [--json]
-
-# Dry-run first (no mutations)
+# Inspect the Builder plan without mutations
 python -m civilization build workorders/<short-name>/workorder.json --dry-run
+```
 
-# Execute with sandbox (command allowlist, isolated HOME/TMP, secret scrubbing)
+Use `workorder lint --no-check-sources` to skip checking that `from` templates exist on disk. See [Work Orders](#work-orders) and [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md).
+
+### Step 5 — Build and Verify
+
+```bash
+# Sandboxed verification (allowlisted commands, isolated HOME/TMP, env scrubbing)
 python -m civilization build workorders/<short-name>/workorder.json --sandbox
 
-# Execute in network-isolated container
-python -m civilization build workorders/<short-name>/workorder.json --container-sandbox --container-image python:3.12-slim
+# Network-isolated container verification
+python -m civilization build workorders/<short-name>/workorder.json \
+  --container-sandbox --container-image python:3.12-slim
+
+# Optional signed-Work-Order trust anchors (fail closed if invalid)
+python -m civilization build workorders/<short-name>/workorder.json \
+  --sandbox \
+  --workorder-pubkey keys/wallet.public.json \
+  --workorder-ed25519-pubkey keys/signer-ed.public.json
 ```
 
-### 5️⃣ Reviewer — Audit & Test
+The Builder writes only declared paths inside the clone, runs declared verification commands (outside or inside the sandbox), rolls back on failure, commits only after verification passes, and emits `<name>-<branch>.patch` plus `<name>-build-report.json`. Use `--allow-command NAME` (repeatable) to extend the sandbox allowlist.
+
+### Step 6 — Review
+
 ```bash
 python -m civilization review <short-name> --base auto --sandbox \
-  --test-command "pytest -q" --test-command "ruff check ."
-# Full-file audit, secret scanning, pattern checks, runs verification commands
-# Returns: APPROVE (exit 0) or REQUEST_CHANGES (exit 2) with detailed report
+  --test-command "pytest -q" --test-command "ruff check ." \
+  --workorder workorders/<short-name>/workorder.json
 ```
 
-### 6️⃣ Orchestrator — Full Pipeline (Analyze → Build → Review)
+The Reviewer:
+
+- Scans the **full contents** of every changed file (up to 512 KiB, skipping binaries) for secrets and risky patterns, not only diff hunks.
+- Checks scope, hygiene, metadata, and stored PR feedback.
+- Runs verification commands (all Work Order commands when invoked through the Orchestrator).
+- Writes `<name>-review-report.json` with findings, test results, verdict, and commit-bound approval fields (`head_commit`, `base_commit`, `workorder_sha256`).
+
+Exit codes: `0` = `APPROVE`, `2` = `REQUEST_CHANGES`, `1` = fatal error or sandbox/container policy rejection.
+
+### Step 7 — Orchestrate, Resume, Retry
+
 ```bash
-# Run pipeline, stops at human gate
+# analyze -> build -> review -> stop at awaiting_human_approval
 python -m civilization orchestrate --repo-name <short-name> --base auto --sandbox
 
-# Resume from last good stage (retry is an alias)
+# Resume from the last good stage (retry is an alias)
 python -m civilization resume <short-name>
 python -m civilization retry <short-name>
 python -m civilization orchestrate --repo-name <short-name> --resume
 ```
 
-### 7️⃣ Publisher — Gated Publication
+Useful flags: `--force-analyze`, `--workorder <path>`, `--allow-command`, container flags, `--force-unlock`, `--lock-stale-seconds`, and repeatable `--workorder-pubkey` / `--workorder-ed25519-pubkey`.
+
+The Orchestrator holds a per-target lock in `workspace/.locks/<name>.lock`, persists pipeline state, writes reports/dashboard and optional notifications, and **always stops at `awaiting_human_approval`**. It exits `0` only when the pipeline reaches that state.
+
+### Step 8 — Publish (Human Gate)
+
 ```bash
-# Inspect plan first
+# Inspect the publication plan first (never pushes)
 python -m civilization publish <short-name> --approved --dry-run
 
-# Actually publish (requires --approved, clean APPROVE review, clean tree, expected branch)
+# Publish after explicit human approval
 python -m civilization publish <short-name> --approved
 
 # Optional PR metadata
-# --draft --label needs-triage --reviewer <login> --auto-rebase
-# Existing open PR is updated unless --no-update-existing
+python -m civilization publish <short-name> --approved \
+  --draft --label needs-triage --reviewer <login> --auto-rebase
 ```
 
-### 7b) Feedback Loop
+An existing open PR for the same head branch is updated unless `--no-update-existing` is passed; merged or closed PRs cause a refusal to avoid duplicates. Publishing requires `--approved`, a clean working tree, the expected branch, an `APPROVE` review bound to the current commit/base/Work Order, and every gate listed in [Safety Model](#safety-model). Trust anchors (`--workorder-pubkey` / `--workorder-ed25519-pubkey` or env vars) enforce signed Work Orders fail-closed.
+
+### Step 9 — Pull Request Feedback Loop
+
 ```bash
 python -m civilization feedback <short-name>
-# Pulls PR comments/reviews → workspace/<short-name>-pr-feedback.json
-# Re-run analyze/draft; feedback feeds reviewer and draft assistant on next cycle
+python -m civilization feedback <short-name> --upstream owner/repo --pr-number 123
 ```
 
-### 8️⃣ Status, Reports & Housekeeping
+Fetches PR comments/reviews into `workspace/<short-name>-pr-feedback.json`. The next `analyze`, `draft`, and `review` cycle consumes the feedback; when changes are requested, the Draft Assistant switches to follow-up branch naming.
+
+### Step 10 — Status, Reports, Cleanup, Docs and Config
+
 ```bash
-python -m civilization status                           # Overview of all targets
-python -m civilization status <short-name> --json       # Machine-readable detail
-python -m civilization status --watch --interval 5 --dashboard  # Live dashboard
-python -m civilization report <short-name>              # <short-name>-report.html + dashboard.html
-python -m civilization cleanup <short-name>             # Remove .sandbox/, stale locks, *.tmp
-python -m civilization cleanup                          # Clean entire workspace
-python -m civilization doccheck [--json]                # Docs links, version sync, CLI doc coverage
-python -m civilization config show [--json]             # Effective .civilization.toml config (secrets masked)
+python -m civilization status
+python -m civilization status <short-name> --json
+python -m civilization status --watch --interval 5 --dashboard --iterations 12
+python -m civilization report <short-name>
+python -m civilization cleanup <short-name>
+python -m civilization cleanup
+python -m civilization doccheck --json
+python -m civilization config show --json
 ```
 
-### 9️⃣ Autonomous Sweep
+- `status` summarizes pipeline/build/review/PR/PQC state and the next action per target; `--watch` refreshes, `--dashboard` writes `dashboard.html`.
+- `report <name>` writes `<name>-report.html` (including a PQC section when artifacts exist); omitting the name refreshes the dashboard only.
+- `cleanup [name]` removes `.sandbox/`, stale locks (older than `--stale-seconds`, default 6 hours), and stray `*.tmp` files; reports freed bytes.
+- `doccheck` validates internal Markdown links/anchors, version consistency between `pyproject.toml` and `civilization/__init__.py`, and that every top-level CLI command is documented.
+- `config show` prints effective configuration with secrets masked.
+
+### Step 11 — Autonomous Sweep and Focus Mode
+
 ```bash
-# Scout → filter → analyze → (pipeline if Work Order exists)
+# One Scout -> filter -> analyze sweep; runs pipeline when a Work Order exists
 python -m civilization loop --limit 10 --max-targets 1
 
-# Focus on one project (persisted in workspace/focus.json)
+# Persist focus on one project (written to workspace/focus.json)
 python -m civilization focus https://github.com/<owner>/<repo>
-python -m civilization focus                     # Show active focus
-python -m civilization focus --clear             # Return to normal GitHub discovery
-python -m civilization loop                      # Skip Scout; only process focused repo
-python -m civilization loop --only owner/repo    # One-off focus without saving
-python -m civilization loop --no-focus           # Ignore saved focus for this sweep
+python -m civilization focus                    # show active focus
+python -m civilization focus --clear            # return to GitHub discovery
+python -m civilization loop                     # process only the focused repo
+python -m civilization loop --only owner/repo   # one-off override, not saved
+python -m civilization loop --no-focus          # ignore saved focus this sweep
 ```
 
-### 🔟 Collective Memory
+Normal sweeps skip archived, oversized (`--max-size-kb`), and known repositories, then stop at `awaiting_builder_work_order` when no Work Order exists. A focused sweep skips Scout and reprocesses that single repository on every sweep by design. Focus never bypasses Builder, Reviewer, or human approval gates.
+
+### Step 12 — Collective Memory
+
 ```bash
 python -m civilization memory summary
 python -m civilization memory show <short-name>
 python -m civilization memory add-lesson <short-name> "Lesson text" \
   --category security --language python --tag tokens
 python -m civilization memory search "token" --category security --language python --limit 5
+python -m civilization memory sync <short-name>
+python -m civilization memory sync-all
 ```
+
+Memory lives in `memory/civilization-memory.json` and `memory/LESSONS.md` (override the directory with `CLOUD_CIVILIZATION_MEMORY_DIR`). Lessons are enriched with inferred or explicit `category`, `language`, and `tags`; highest-scoring relevant lessons are injected into blueprints, review reports, drafts, and context packs. PQC reads are summarized into memory too.
 
 ---
 
-## ⚙️ Global Options
+## Command Reference
+
+| Command | Purpose |
+| :--- | :--- |
+| `scout` | Search GitHub for candidate repositories (`--query`, `--limit`) |
+| `analyze` | Clone, optionally graph-map, structurally scan, and emit a Completion Blueprint (`--name`) |
+| `draft` | Generate a draft Work Order skeleton and context pack (`--output`, `--no-feedback`) |
+| `workorder lint` | Validate Work Order structure, safe paths, template sources, size/protected rules (`--no-check-sources`, `--json`) |
+| `build` | Apply a Work Order, run verification, roll back on failure, commit and emit patch/report (`--dry-run`, `--sandbox`, `--allow-command`, container flags, trust anchors) |
+| `review` | Audit a Builder branch with diff + full-file scans and test commands (`--base`, `--workorder`, `--test-command`, `--test-timeout`, sandbox/container flags) |
+| `orchestrate` | Run analyze → build → review and stop at the human gate (`--repo-name`, `--resume`, `--force-analyze`, lock and trust-anchor flags) |
+| `resume` / `retry` | Resume an interrupted or failed pipeline from its last good stage (aliases) |
+| `publish` | Publish a reviewed branch as a PR after `--approved` and all gates (`--dry-run`, `--draft`, `--label`, `--reviewer`, `--auto-rebase`, `--no-update-existing`, trust anchors) |
+| `feedback` | Fetch PR comments/reviews for the next cycle (`--upstream`, `--pr-number`) |
+| `status` | Workspace-wide status and next action per target (`--json`, `--watch`, `--interval`, `--iterations`, `--dashboard`) |
+| `report` | Write `<name>-report.html` and `dashboard.html` |
+| `cleanup` | Remove sandboxes, stale locks, and `*.tmp` files for all or one target (`--stale-seconds`) |
+| `loop` | Run one Scout sweep, or process the focused project (`--limit`, `--max-targets`, `--max-size-kb`, `--query`, `--only`, `--no-focus`) |
+| `focus` | Show, set, or clear the persisted single-project focus (`--name`, `--clear`) |
+| `pqc` | Post-quantum toolkit: `scan`, `plan`, `draft`/`fix`, `bench`, `backend`, `selftest`, `keygen`, `keygen-ed25519`, `address`, `sign`, `verify`, `encrypt`, `decrypt`, `sign-workorder`, `verify-workorder` |
+| `memory` | Collective memory: `summary`, `show`, `search`, `add-lesson`, `sync`, `sync-all` |
+| `doctor` | Toolchain, authentication, workspace, memory, Work Order, and quick PQC diagnostics |
+| `demo` | Safe offline end-to-end demo on a synthetic repository (real Builder + Reviewer + HTML report; never pushes) |
+| `doccheck` | Verify Markdown links/anchors, version consistency, and documented CLI coverage (`[root]`, `--json`) |
+| `config show` | Print effective `.civilization.toml` configuration (`--config`, `--json`) |
+
+### Global Options
 
 | Option | Description |
 | :--- | :--- |
-| `--workspace <dir>` | Override workspace root (default: `workspace/`) |
-| `CLOUD_CIVILIZATION_WORKSPACE` | Environment variable for workspace |
-| `--json` | Machine-readable JSON output |
-| `--verbose` | Debug logging |
-| `--log-format text\|json` | Structured log lines with timestamp + `run_id` (also `CLOUD_CIVILIZATION_LOG_FORMAT`) |
-| `CLOUD_CIVILIZATION_MEMORY_DIR` | Override memory ledger location |
+| `--workspace <dir>` | Workspace root for clones and artifacts (default: `workspace/`; env `CLOUD_CIVILIZATION_WORKSPACE`) |
+| `--json` | Machine-readable JSON output on stdout (logs go to stderr) |
+| `--verbose` | Verbose logging |
+| `--log-format text\|json` | Text or structured JSON log lines (env `CLOUD_CIVILIZATION_LOG_FORMAT`, config `log_format`) |
+| `--require-native` | Require an installed native PQC backend and fail closed (config `pqc.require_native_backend`) |
+| `--allow-reference` | Allow the pure-Python reference backend for one invocation even when policy disables it |
 
-Artifacts are written under `workspace/` (blueprints, clones, patches, reports, pipeline state).
-Collective memory lives under `memory/`.
+### Exit Codes and JSON Output
 
-### Configuration (`.civilization.toml`)
+| Command | Exit codes |
+| :--- | :--- |
+| `scout`, `analyze`, `loop`, `status`, `focus` | `0` success; `1` user-facing error or invalid focus file (Scout failures are logged and return an empty result) |
+| `doctor` | `0` required checks pass (warnings allowed); `1` required check fails |
+| `build` | `0` for `committed`, `no_changes`, or `dry_run`; `1` for validation, sandbox/container policy, runtime, size/binary, or verification failures |
+| `review` | `0` `APPROVE`; `2` `REQUEST_CHANGES`; `1` fatal error or sandbox/container policy rejection |
+| `orchestrate`, `resume`, `retry` | `0` only for `awaiting_human_approval`; `1` any other terminal status or live lock conflict |
+| `publish` | `0` published, dry-run, or already-published; `1` gate refusal, advanced base without `--auto-rebase`, duplicate PR, or command failure |
+| `draft`, `cleanup`, `report`, `feedback`, `memory`, `demo`, `config show` | `0` success; `1` error |
+| `workorder lint`, `doccheck` | `0` valid/pass; `1` invalid/violations |
+| `pqc` | Most subcommands: `0` success, `1` error. `scan`/`plan` also exit `1` when `--fail-on` triggers (outputs still written). `verify`/`verify-workorder`: `0` valid, `1` invalid/error. `selftest`: `0` all pass, `1` failure |
 
-Optional project-root config (auto-detected from the current directory or project root):
+With `--json`, successful results are printed to stdout. User-facing errors use:
+
+```json
+{
+  "status": "error",
+  "ok": false,
+  "error": "...",
+  "error_type": "...",
+  "hint": "...",
+  "next_action": "...",
+  "command": "...",
+  "run_id": "..."
+}
+```
+
+JSON log lines include `timestamp`, `level`, `component`, `message`, and `run_id`.
+
+---
+
+## Configuration and Environment
+
+### `.civilization.toml`
+
+Optional project-root configuration, auto-detected from the current directory or the project root (`config show --config <path>` for an explicit file). Missing file means defaults apply.
 
 ```toml
-workspace = "workspace"
-base = "main"
-command_timeout = 600
-test_timeout = 600
-log_format = "text"
+# Defaults shown; every key is optional.
+workspace = "workspace"       # unset = <repo>/workspace (or --workspace / env)
+base = "auto"                 # base branch policy for review/publish
+command_timeout = 600         # seconds per Builder command
+test_timeout = 600            # seconds per Reviewer test command
+log_format = "text"           # "text" or "json"
 
 [publish]
 auto_rebase = false
 draft = false
-labels = ["automated"]
+labels = []                   # default: no labels added to new PRs
+reviewers = []                # default: no reviewers requested
 
 [review]
-sandbox = true
-container_engine = "auto"
+sandbox = false
+container_sandbox = false
+# container_image = "python:3.12-slim"  # unset = Work Order default
+container_engine = "auto"     # "auto", "docker", or "podman"
+
+[pqc]
+require_native_backend = false  # true: never fall back to reference backend
+allowed_backends = []           # subset of ["reference", "pqcrypto", "oqs"]; empty = all
+require_signed_workorders = false  # true: Builder/Publisher require a trusted Work Order key
+allow_reference_dem = true      # false: require aes-256-gcm envelopes
+allow_pq_ots = true             # false: disable the one-time reference-only scheme
 ```
 
-- `python -m civilization config show [--json]` prints the effective configuration.
-- Secrets (`token`, `secret`, `password`, `private_key`, token-like values, PEM keys) are
-  **rejected** in config files and masked in output. Use environment variables or key files.
-- Invalid keys, wrong types, and invalid values fail with a clear structured error and a hint.
-- With `--json`, failures return `{"status":"error","ok":false,"error":...,"error_type":...,
-  "hint":...,"next_action":...,"command":...,"run_id":...}`. Log JSON lines include
-  `timestamp`, `level`, `component`, `message`, and `run_id`.
+- Unknown keys, wrong types, invalid values, and conflicting PQC policy fail loudly with a structured error and hint.
+- **Secrets are rejected in config files** (keys or values matching token/password/secret/private-key patterns). Use environment variables or key files. `config show` also masks secret-like values defensively.
+- The PQC defaults keep backward compatibility; for production enable `require_native_backend` (or a restrictive `allowed_backends`), `allow_reference_dem = false`, `require_signed_workorders = true`, and consider `allow_pq_ots = false`.
+
+### Environment Variables
+
+| Variable | Used by | Purpose |
+| :--- | :--- | :--- |
+| `CLOUD_CIVILIZATION_WORKSPACE` | All commands | Workspace directory (overridden by `--workspace`) |
+| `CLOUD_CIVILIZATION_MEMORY_DIR` | Memory commands | Collective memory ledger directory (default `memory/`) |
+| `CLOUD_CIVILIZATION_LOG_FORMAT` | All commands | `text` or `json` log line format |
+| `CLOUD_CIVILIZATION_CONTAINER_ENGINE` | Builder/Reviewer/Orchestrator | `auto`, `docker`, or `podman` when container sandbox is enabled |
+| `CLOUD_CIVILIZATION_NOTIFY_WEBHOOK` | Orchestrator/Publisher | JSON POST to this URL on terminal pipeline status and publication |
+| `CLOUD_CIVILIZATION_TELEGRAM_BOT_TOKEN` + `CLOUD_CIVILIZATION_TELEGRAM_CHAT_ID` | Orchestrator/Publisher | Short Telegram message on the same events |
+| `CLOUD_CIVILIZATION_KEY_PASSPHRASE` | PQC commands | Passphrase for encrypted v2 key files (never pass secrets on the command line) |
+| `CLOUD_CIVILIZATION_WORKORDER_PUBKEY` | `build`, `orchestrate`, `resume`/`retry`, `publish` | Trusted ML-DSA public key JSON path(s); multiple paths separated by `os.pathsep` (`:` POSIX, `;` Windows) |
+| `CLOUD_CIVILIZATION_WORKORDER_ED25519_PUBKEY` | Same commands | Trusted Ed25519 public key JSON path(s) for hybrid v2 Work Orders; `os.pathsep`-separated |
+
+> GitHub CLI authentication uses `gh auth login` (or its own `GH_TOKEN`/`GITHUB_TOKEN`). Builder/Reviewer/Publisher commands run with credential-like variables scrubbed from their environment.
 
 ---
 
-## 🔔 Optional: Notifications & Container Sandbox
+## Work Orders
 
-### Notifications
+A **Work Order** is the auditable contract between an author and the deterministic Builder. It lives at `workorders/<repo_name>/workorder.json` with optional template files next to it.
 
-| Variable | Purpose |
+```json
+{
+  "repo_name": "example",
+  "target_repo": "https://github.com/owner/example",
+  "branch": "civilization/fix-greeting",
+  "commit_message": "Fix greeting typo\n\n- Correct the greeting returned by greet()\n- Add a regression test",
+  "files": [
+    {
+      "path": "src/app.py",
+      "content": "def greet():\n    return 'hello'\n"
+    },
+    {
+      "path": "tests/test_app.py",
+      "from": "test_app.py"
+    }
+  ],
+  "commands": ["python -m unittest discover -s tests -q"],
+  "command_timeout": 300,
+  "sandbox": true
+}
+```
+
+| Field | Notes |
 | :--- | :--- |
-| `CLOUD_CIVILIZATION_NOTIFY_WEBHOOK` | JSON POST on terminal pipeline status + publication |
-| `CLOUD_CIVILIZATION_TELEGRAM_BOT_TOKEN` + `CLOUD_CIVILIZATION_TELEGRAM_CHAT_ID` | Short Telegram message on same events |
+| `repo_name` | Required; plain directory name of the workspace target |
+| `branch`, `commit_message` | Required; branch name is validated, commit message must be non-empty (first line becomes fallback PR title) |
+| `files[]` | Each entry has `path` plus exactly one of inline `content` or `from` (template path resolved relative to the Work Order) |
+| `delete[]` | Repository-relative paths removed with `git rm -r`; must not overlap written files |
+| `commands[]` | Verification commands; non-empty strings; default `[]` |
+| `target_repo`, `fork_name` | Upstream GitHub URL and optional fork repo name for publishing |
+| `pr_title`, `pr_body`, `pr_draft`, `pr_labels`, `pr_reviewers` | Pull Request metadata |
+| `sandbox`, `allowed_commands`, `container_sandbox`, `container_image`, `container_engine` | Command isolation settings |
+| `allow_protected_files` | Default `false`; protected files (CI workflows, manifests, lockfiles, requirements, Dockerfiles, Makefiles) are refused unless `true` |
+| `max_file_size_kb` | Default `1024`; binary content (NUL bytes) is always rejected |
+| `command_timeout` | Default `600` seconds per command |
+| `signature` | Optional ML-DSA (v1) or hybrid ML-DSA + Ed25519 (v2) signature over the Work Order and `from` templates |
 
-No variables configured → no-op. Delivery failures are logged, never fatal.
-
-### Container Sandbox
-
-```bash
---container-sandbox                    # Enable (or "container_sandbox": true in Work Order)
---container-engine auto|docker|podman  # Engine selection (or CLOUD_CIVILIZATION_CONTAINER_ENGINE)
---container-image python:3.12-slim     # Image override (or "container_image" in Work Order)
-```
-
-Runs with `--network=none`, repo bind-mounted at `/work`, `tmpfs` `/tmp`, isolated `HOME`/`TMPDIR`. Image must already contain the project toolchain.
-
-> **Environment scrubbing** runs on *all* Builder/Reviewer/Publisher commands (even without `--sandbox`): removes `GITHUB_TOKEN`, `GH_TOKEN`, `NPM_TOKEN`, `AWS_*`, `OPENAI_API_KEY`, `SSH_AUTH_SOCK`, `KUBECONFIG`, and any variable matching `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*API_KEY*`.
+- At least one entry in `files` or `delete` is required; empty Work Orders are rejected.
+- Paths are validated before any mutation: relative only, no `.`/`..`, no NUL bytes, no duplicates/conflicts, must resolve inside the repository.
+- Use [`tools/fix_workorder.py`](tools/fix_workorder.py) to inline `from` templates into a self-contained Work Order.
+- Full field reference, validation messages, execution semantics, and examples: [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md).
 
 ---
 
-## 🔐 Post-Quantum Cryptography (PQC) — Deep Dive
+## Post-Quantum Cryptography
 
-`civilization pqc` provides a **deterministic, workspace-aware PQC toolkit** for blockchains, non-custodial wallets, custodial wallets, and smart contracts.
+`pqc` is a deterministic, workspace-aware toolkit for blockchains, non-wallets/custodial wallets, smart contracts, and general codebases. It does not change the pipeline state machine; PQC artifacts are advisory and still pass through Builder, Reviewer, and the human gate.
 
-### 📋 Command Reference
+> [!WARNING]
+> **The pure-Python reference toolkit in [`civilization/pqcrypto.py`](civilization/pqcrypto.py) is for tests, education, and migration scaffolding. It is NOT constant-time, has NOT been independently audited, and is NOT FIPS/ACVP certified.** The test suite runs a small subset of NIST ACVP FIPS 203/204 known-answer vectors (`tests/vectors/acvp_kat.json`) as regression checks — not full ACVP/CAVP validation. **Do NOT use the reference implementation to protect real funds.** Optional native backends (`pqcrypto`/PQClean, `oqs`/liboqs) are not FIPS-validated merely by being installed. Use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) or a vendor HSM/KMS with FIPS 203/204 support in production.
+
+### PQC at a Glance
 
 ```bash
-# ─── Backends & Self-Test ────────────────────────────────────────────
-civilization pqc backend [--json]
-civilization pqc selftest [--quick] [--backend auto|native|reference|pqcrypto|oqs] [--json]
+# Backends and self-test
+python -m civilization pqc backend --json
+python -m civilization pqc selftest --quick
+python -m civilization pqc selftest --backend auto --json
 
-# ─── Keys, Addresses, Signatures ────────────────────────────────────
-civilization pqc keygen --scheme ml-dsa-65 --out keys --name wallet [--backend auto] [--encrypt --kdf scrypt] [--json]
-civilization pqc keygen-ed25519 --out keys --name signer-ed [--encrypt] [--json]
-civilization pqc address --key keys/wallet.public.json [--hrp pqc] [--json]
-civilization pqc address --decode pqc1... [--json]
-civilization pqc sign --key keys/wallet.secret.json --input tx.bin --output tx.sig [--context wallet] [--hedged] [--json]
-civilization pqc verify --key keys/wallet.public.json --input tx.bin --signature tx.sig [--context wallet] [--json]
+# Keys, addresses, signatures
+python -m civilization pqc keygen --scheme ml-dsa-65 --out keys --name wallet --json
+python -m civilization pqc keygen --scheme ml-dsa-65 --out keys --name wallet \
+  --encrypt --kdf scrypt --json
+python -m civilization pqc keygen-ed25519 --out keys --name signer-ed --json
+python -m civilization pqc address --key keys/wallet.public.json --hrp pqc --json
+python -m civilization pqc address --decode pqc1... --json
+python -m civilization pqc sign --key keys/wallet.secret.json --input tx.bin \
+  --output tx.sig --context wallet --hedged --json
+python -m civilization pqc verify --key keys/wallet.public.json --input tx.bin \
+  --signature tx.sig --context wallet --json
 
-# ─── Authenticated Envelopes (KEM + AEAD) ───────────────────────────
-civilization pqc keygen --scheme hybrid-kem-v2 --out keys --name vault [--json]
-civilization pqc encrypt --key keys/vault.public.json --input secret.bin --output envelope.json [--aad text] [--aead auto|aes-256-gcm|reference-dem] [--envelope-version auto|1|2] [--json]
-civilization pqc decrypt --key keys/vault.secret.json --input envelope.json --output secret.bin [--aad text] [--json]
+# Authenticated envelopes (KEM + AEAD)
+python -m civilization pqc keygen --scheme hybrid-kem-v2 --out keys --name vault --json
+python -m civilization pqc encrypt --key keys/vault.public.json --input secret.bin \
+  --output envelope.json --aad vault-1 --aead auto --envelope-version auto --json
+python -m civilization pqc decrypt --key keys/vault.secret.json --input envelope.json \
+  --output secret.bin --aad vault-1 --json
 
-# ─── Signed Migration Work Orders ───────────────────────────────────
-civilization pqc draft <path> [--output workorder.json] [--sign-key keys/wallet.secret.json] [--ed25519-key keys/signer-ed.secret.json] [--hedged] [--json]
-civilization pqc fix <path> ...                           # alias for draft
-civilization pqc sign-workorder workorder.json --key keys/wallet.secret.json [--ed25519-key keys/signer-ed.secret.json] [--hedged] [--json]
-civilization pqc verify-workorder workorder.json --key keys/wallet.public.json [--key old.public.json] [--ed25519-key keys/signer-ed.public.json] [--json]
+# Scanner, migration planner, CI artifacts, benchmarks
+python -m civilization pqc scan <path> --output report.json \
+  --cbom cbom.json --sarif results.sarif --fail-on never --json
+python -m civilization pqc plan <path> --output plan.json \
+  --cbom cbom.json --sarif results.sarif --fail-on high --json
+python -m civilization pqc bench --quick --json
 
-# ─── Scan & Migration Plan ──────────────────────────────────────────
-civilization pqc scan <path> [--output report.json] [--cbom cbom.json] [--sarif results.sarif] [--fail-on never|any|low|medium|high|critical] [--json]
-civilization pqc plan <path> [--output plan.json] [--cbom cbom.json] [--sarif results.sarif] [--fail-on never|any|low|medium|high|critical] [--json]
-civilization pqc bench [--backend auto|native|reference|pqcrypto|oqs] [--scheme <scheme> ...] [--iterations 3] [--quick] [--json]
+# Buildable migration Work Order scaffold and signatures
+python -m civilization pqc draft <path> --output workorder.json \
+  --sign-key keys/wallet.secret.json --ed25519-key keys/signer-ed.secret.json --hedged
+python -m civilization pqc fix <path>        # alias for pqc draft
+python -m civilization pqc sign-workorder workorder.json \
+  --key keys/wallet.secret.json --ed25519-key keys/signer-ed.secret.json --json
+python -m civilization pqc verify-workorder workorder.json \
+  --key keys/wallet.public.json --ed25519-key keys/signer-ed.public.json --json
 ```
 
-### 🏗️ Backend Architecture (`civilization/pqc_backend.py`)
+All subcommands accept `--json`; errors exit `1` and emit `{"status": "error" | "invalid", ...}`. `pqc scan` and `pqc plan` also exit `1` when `--fail-on` is triggered while still writing outputs.
+
+👉 **Complete guide:** [`docs/PQC.md`](docs/PQC.md) — policy details, formats, scanner rules, envelope v2 transcript, integrations, production guidance, and honest limitations.
+
+### Backends
 
 | Backend | Source | Schemes | Notes |
 | :--- | :--- | :--- | :--- |
-| **reference** | `civilization/pqcrypto.py` | All (`ml-kem-768`, `hybrid-kem`, `hybrid-kem-v2`, `ml-dsa-44/65/87`, `pq-ots`) | Always available; pure Python; **not constant-time, not audited, not FIPS-validated** |
-| **pqcrypto** | Optional `pqcrypto` package (PQClean C) | `ml-kem-768`, `hybrid-kem`, `hybrid-kem-v2`, `ml-dsa-44/65/87` | Native keygen/encaps/sign; OS randomness; ML-DSA signing is hedged |
-| **oqs** | Optional `oqs` package (liboqs) | `ml-kem-768`, `hybrid-kem`, `hybrid-kem-v2`, `ml-dsa-44/65/87` | Native; ML-DSA context requires adapter support |
+| `reference` | `civilization/pqcrypto.py` | `ml-kem-768`, `hybrid-kem`, `hybrid-kem-v2`, `ml-dsa-44/65/87`, `pq-ots` | Always available; pure Python; **not constant-time, not audited, not FIPS-validated** |
+| `pqcrypto` | Optional `pqcrypto` package (PQClean C) | `ml-kem-768`, `hybrid-kem`, `hybrid-kem-v2`, `ml-dsa-44/65/87` | Native keygen/encaps/sign; OS randomness; ML-DSA signing is always hedged |
+| `oqs` | Optional `oqs` package (liboqs) | `ml-kem-768`, `hybrid-kem`, `hybrid-kem-v2`, `ml-dsa-44/65/87` | Native; ML-DSA context requires adapter support |
 
 **Selection rules (`resolve_backend`):**
 
-- `backend="auto"` → tries permitted `pqcrypto` → `oqs` → falls back to `reference` when policy allows
-- `backend="native"` → requires a permitted native backend, fails otherwise
-- Explicit backend names must be available and allowed by policy; otherwise error with install hint/policy reason
-- ML-KEM-768 & ML-DSA-44/65/87 keys/ciphertexts/signatures are **byte-compatible** across backends (FIPS 203/204)
-- Deterministic test seeds (`seed=...`) and explicit signing randomness (`rnd=...`) → **reference-only**
-- Native ML-DSA signing is **always hedged**; reference signing is deterministic by default and hedged with `--hedged` (`deterministic=False`)
-- `pq-ots` → **reference-only** (`auto` resolves to `reference`; explicit native errors; disable with policy `allow_pq_ots = false`)
+- `auto` → tries permitted `pqcrypto`, then `oqs`, then falls back to `reference` when policy allows.
+- `native` → requires a permitted, installed native backend; fails otherwise.
+- Explicit backend names must be available and allowed by policy, otherwise errors include the install hint or policy reason.
+- ML-KEM-768 and ML-DSA-44/65/87 keys, ciphertexts, and signatures are **byte-compatible** across backends (FIPS 203/204). `hybrid-kem` and `hybrid-kem-v2` share key/ciphertext sizes and combine reference X25519 with the backend's ML-KEM-768.
+- Deterministic test seeds (`seed=...`) and explicit signing randomness (`rnd=...`) are **reference-only**.
+- Native ML-DSA signing is always hedged; reference signing is deterministic by default and hedged with `--hedged` (`deterministic=False`). Reports record `hedged`, `deterministic`, and `hedging_note`.
+- `pq-ots` is **reference-only** and single-use: `auto` resolves to `reference`, explicit native backends error, and policy can disable it (`allow_pq_ots = false`).
+- Ed25519 is not a backend scheme; optional `cryptography` provides `pqc_backend.ed25519_*` helpers for hybrid Work Order signatures.
 
-**PQC policy (`[pqc]` in `.civilization.toml`):** `require_native_backend`, `allowed_backends`, `require_signed_workorders`, `allow_reference_dem`, `allow_pq_ots`; override per invocation with `--require-native` / `--allow-reference`. Defaults are backward compatible (permissive). Hardening also includes strict bounded JSON/base64 parsing, atomic key writes with symlink rejection, and encrypted key files v2 (`scrypt`/Argon2id + AES-256-GCM, passphrase from `CLOUD_CIVILIZATION_KEY_PASSPHRASE`).
+**Hybrid KEM combiners:**
 
-**Install optional extras (never required for CI):**
+- `hybrid-kem`: `SHA3-256("cloud-civilization/hybrid-kem-v1" || x25519_ss || ml_kem_ss)`
+- `hybrid-kem-v2`: `SHA3-256("cloud-civilization/hybrid-kem-v2" || x_ss || kem_ss || ephemeral_pk || mlkem_ct || recipient_x_pk || recipient_mlkem_pk)` — X-Wing-style transcript binding; both legs reject weak/all-zero X25519 outputs; address version 7.
+
+**Optional extras** (never required for core or default CI):
 
 ```bash
-python -m pip install -e ".[pqc]"      # pqcrypto (PQClean)
+python -m pip install -e ".[pqc]"      # pqcrypto (PQClean) native backend
 python -m pip install -e ".[crypto]"   # cryptography: AES-256-GCM, X25519/Ed25519, encrypted keys
 ```
 
-`capabilities()` reports `cryptography` (AES-256-GCM, native X25519, Ed25519) availability. Hybrid KEM combiners:
-- `hybrid-kem`: `SHA3-256("cloud-civilization/hybrid-kem-v1" || x25519_ss || ml_kem_ss)`
-- `hybrid-kem-v2`: `SHA3-256("cloud-civilization/hybrid-kem-v2" || x_ss || kem_ss || ephemeral_pk || mlkem_ct || recipient_x_pk || recipient_mlkem_pk)` (X-Wing-style, rejects weak X25519 outputs; address version 7)
+`pqc_backend.capabilities()` reports `cryptography`, AEAD backend, native X25519, Ed25519, and OpenSSL availability. Use `pqc backend --json` to inspect the selected default backend.
 
-### 🔑 Keys, Addresses, Signatures & Envelopes (`civilization/pqc_ops.py`)
+### PQC Policy and Hardening
 
-#### Key Files
-`pqc keygen` writes:
-- `<name>.public.json` (`kind: "public"`)
-- `<name>.secret.json` (`kind: "secret"`, best-effort `0600` on POSIX)
+`[pqc]` in `.civilization.toml` (see [Configuration](#configuration-and-environment)) controls fail-closed behavior. `--require-native` and `--allow-reference` override it for one invocation; library callers can use `pqc_policy.policy_scope({...})`. With no configuration the backward-compatible permissive defaults apply.
 
-Format: `cloud-civilization/pqc-key/v1` with `scheme`, `backend`, base64 key material, versioned `pqc1...` address, SHA3-256 fingerprint (`sha3-256:<hex>`), `created_at`. Loading validates base64, scheme, key sizes, fingerprint, address. Raw binary keys accepted with `--scheme`.
+Additional hardening in `pqc_ops`:
 
-`--encrypt` writes an encrypted secret key file (`cloud-civilization/pqc-key/v2`): no plaintext `secret_key`; an `encryption` object stores `aes-256-gcm`, KDF (`scrypt` or `argon2id`), salt/nonce/params and ciphertext, authenticated with the key metadata as AAD. Passphrase comes from `CLOUD_CIVILIZATION_KEY_PASSPHRASE`. `pqc keygen-ed25519` writes `cloud-civilization/ed25519-key/v1` (or encrypted `/v2`) files with `scheme: "ed25519"` via optional `cryptography`. Writes are atomic and reject symlinks; existing key files need `--force`.
+- Strict bounded JSON parsing (duplicate keys and `NaN`/`Infinity` rejected; file-size limits) and bounded base64/field validation.
+- Atomic writes via temporary file + replace; symlink targets are rejected for key/signature writes; existing key files are not overwritten without `--force`.
+- Secret key files can be encrypted (v2) with AES-256-GCM and a KDF-derived key (`scrypt` standard library, or `argon2id` when provided by the installed crypto stack). The passphrase is read from `CLOUD_CIVILIZATION_KEY_PASSPHRASE` (or passed by library callers) and never placed on the command line. Wrong passphrases and tampered files fail closed with a generic authentication error.
+- Windows ACL/DPAPI helpers and zeroization of derived keys/temporary buffers are best-effort only (Python cannot guarantee secure memory wiping) and are not an HSM/KMS or OS key-store substitute.
+- `pqc selftest` checks the selected backend: sizes, round-trips, tamper rejection, context separation, reference interoperability, `hybrid-kem-v2` and envelope v2 round-trip/tamper rejection, hedged-signing sanity, and reference known-answer checks. `doctor` runs the quick self-test.
 
-#### Addresses
-`pqc address --key <public.json>` derives checksummed address; `--decode` validates/decodes.
-Format: `<hrp>1<version byte><20-byte SHA3-256(pk)><4-byte checksum>` (hex body).
-Versions: `ml-dsa-44`=1, `ml-dsa-65`=2, `ml-dsa-87`=3, `ml-kem-768`=4, `hybrid-kem`=5, `pq-ots`=6, `hybrid-kem-v2`=7. Custom HRP via `--hrp`.
+### Keys, Addresses, Signatures, and Envelopes
 
-#### Signatures
-`pqc sign` writes raw signature bytes over exact input file (`-` = stdin); `pqc verify` checks.
-Schemes: `ml-dsa-44/65/87` (with optional `--context` up to 255 bytes) and single-use `pq-ots` (no context).
-Exit `0` → `{"status": "ok", "valid": true}`; exit `1` → `{"status": "invalid", "valid": false}` for wrong message/context/key; malformed input → error exit `1`.
-Reference signing is deterministic by default; `--hedged` requests randomized signing (native ML-DSA is always hedged). Reports record `hedged`, `deterministic`, `hedging_note`. Ed25519 is used only for hybrid Work Order signatures.
+**Key files.** `pqc keygen` writes `<name>.public.json` (`kind: "public"`) and `<name>.secret.json` (`kind: "secret"`, best-effort `0600` on POSIX).
 
-#### Authenticated Envelopes
-`pqc encrypt` → JSON envelope to KEM public key (`hybrid-kem-v2`/`hybrid-kem`/`ml-kem-768`); `pqc decrypt` authenticates & decrypts.
-- `--envelope-version auto` (default): **v2 for `hybrid-kem-v2`**, v1 otherwise; `1|2` overrides encryption (decryption auto-detects)
-- `aead="auto"` (default) → `aes-256-gcm` if `cryptography` available, else `reference-dem` (policy `allow_reference_dem` can forbid it)
-- `aes-256-gcm`: HKDF-SHA256 derives 32-byte key; random 12-byte nonce; AES-256-GCM ciphertext (`kdf`, `nonce`, `ciphertext`)
-- `reference-dem`: `pqcrypto.seal` (SHAKE256 keystream + HMAC-SHA3-256 tag) in `sealed` — **reference construction, not standardized AEAD**
-- **Envelope v1** stores `version: 1`, `scheme`, `backend`, `aead`, `kem_ciphertext`; AAD binds header + user `--aad`
-- **Envelope v2** adds `kdf`, `ephemeral_public_key` (hybrids; must equal first 32 bytes of `kem_ciphertext`), `recipient_key_fingerprint` (`sha3-256:...`) and `transcript_hash` (SHA3-256 over length-prefixed version/scheme/backend/aead/kdf/fingerprint/ephemeral key/KEM ciphertext); secret/key derivation and AAD bind the transcript hash; recipient fingerprint is re-derived from the secret key on decryption
-- Tampering with any field / wrong AAD / wrong key → authentication failure
-- Decryption selects backend from `--backend`/`auto` (ignores untrusted `backend` label for crypto), still authenticates label via transcript/AAD. Keys/ciphertexts interoperable across backends.
+- Unencrypted format: `cloud-civilization/pqc-key/v1` with `scheme`, `backend`, base64 key material, versioned `pqc1...` address, `address_hrp`, `sha3-256:<hex>` fingerprint, and `created_at`. Loading validates base64, scheme, key sizes, fingerprint, and address. Raw binary keys are accepted with `--scheme`.
+- Encrypted secret format: `cloud-civilization/pqc-key/v2` — no plaintext `secret_key`; an `encryption` object stores `algorithm: "aes-256-gcm"`, KDF (`scrypt` or `argon2id`), salt, nonce, params, and ciphertext, with key metadata authenticated as AAD. Public keys are always plain JSON. `--encrypt` requires the optional `cryptography` package.
+- `pqc keygen-ed25519` writes `cloud-civilization/ed25519-key/v1` (or encrypted `/v2`) files with `scheme: "ed25519"` and `backend: "cryptography"`; requires optional `cryptography`.
 
-### 🔍 Scanner (`pqc scan`)
+**Addresses.** `pqc address --key <public.json>` derives a checksummed address; `pqc address --decode <address>` validates and decodes one. Format: `<hrp>1<version byte><20-byte SHA3-256(public_key)><4-byte checksum>` (hex body). Scheme versions: `ml-dsa-44`=1, `ml-dsa-65`=2, `ml-dsa-87`=3, `ml-kem-768`=4, `hybrid-kem`=5, `pq-ots`=6, `hybrid-kem-v2`=7. Custom HRP via `--hrp`.
 
-Walks code files (single file or recursive directory), skips `SKIP_DIRS` (`.git`, `node_modules`, `dist`, `target`, `vendor`, virtualenvs, build output, `graphify-out`, etc.), skips binary files (NUL-byte probe) and binary extensions.
+**Signatures.** `pqc sign` writes raw signature bytes over the exact input file (`-` reads stdin); `pqc verify` checks them. Supported schemes: `ml-dsa-44/65/87` (optional `--context` up to 255 bytes) and single-use `pq-ots` (no context). Exit `0` with `{"status": "ok", "valid": true}` on success; exit `1` with `{"status": "invalid", "valid": false}` for wrong message/context/key; malformed inputs error and exit `1`. `--hedged` requests randomized ML-DSA signing (native is always hedged; reference is deterministic by default). Reports include `public_key_fingerprint`, `hedged`, `deterministic`, and `hedging_note`. Ed25519 is used only for hybrid Work Order signatures.
+
+**Authenticated envelopes (KEM + AEAD).** `pqc encrypt` writes a JSON envelope to a `hybrid-kem-v2`, `hybrid-kem`, or `ml-kem-768` public key; `pqc decrypt` authenticates and decrypts with the matching secret key.
+
+- `--envelope-version auto` (default): v2 for `hybrid-kem-v2`, v1 otherwise; `1` or `2` forces the version for encryption; decryption auto-detects.
+- `--aead auto` (default): `aes-256-gcm` when `cryptography` is available, otherwise `reference-dem` (subject to policy `allow_reference_dem`).
+- `aes-256-gcm`: HKDF-SHA256 derives a 32-byte key; random 12-byte nonce and AES-256-GCM ciphertext (`kdf`, `nonce`, `ciphertext`).
+- `reference-dem`: `pqcrypto.seal` (SHAKE256 keystream + HMAC-SHA3-256 tag) stored in `sealed` — a **reference construction, not a standardized AEAD**.
+- **Envelope v1** stores `version: 1`, `scheme`, `backend`, `aead`, `kem_ciphertext`; AAD binds header fields and user `--aad`.
+- **Envelope v2** adds `kdf`, `ephemeral_public_key` (hybrids; must equal the first 32 bytes of `kem_ciphertext`), `recipient_key_fingerprint` (`sha3-256:...`), and `transcript_hash` (SHA3-256 over length-prefixed version/scheme/backend/AEAD/KDF/fingerprint/ephemeral key/KEM ciphertext). Key derivation and AAD bind the transcript hash; decryption re-derives the recipient fingerprint from the secret key.
+- Tampering with any field, wrong AAD, or wrong key fails authentication. Decryption selects the backend from `--backend`/`auto` (ignoring the untrusted `backend` label for crypto selection) while authenticating that label via transcript/AAD. Keys and ciphertexts are interoperable across backends.
+
+### Scanner
+
+`pqc scan` walks a file or directory, skips common non-source directories (`.git`, `node_modules`, `dist`, `target`, `vendor`, virtualenvs, build output, `graphify-out`, etc.), binary files (NUL-byte probe), and binary extensions. It combines line regex rules with file/context detectors and avoids double-counting the same scheme on one line.
 
 | Rule | Scheme | Category | Severity | Suggested Replacement |
 | :--- | :--- | :--- | :---: | :--- |
-| `secp256k1` | `secp256k1` | blockchain | 🔴 **critical** | `ml-dsa-65` |
-| `ecdsa` | `ecdsa` | blockchain | 🔴 **critical** | `ml-dsa-65` |
-| `ed25519` | `ed25519` | blockchain | 🔴 **critical** | `ml-dsa-65` |
-| `rsa` | `rsa` | general | 🟠 **high** | `ml-dsa-65` |
-| `ecdh` | `ecdh` | general | 🟠 **high** | `hybrid-kem` |
-| `bip32` | `bip32` | wallet | 🟠 **high** | `derive_address (ml-dsa-65)` |
-| `bip39` | `bip39` | wallet | 🟠 **high** | `derive_address (ml-dsa-65)` |
-| `ecrecover` | `ecrecover` | smart_contract | 🟠 **high** | `ml-dsa-65` (off-chain / precompile migration) |
-| `custodial_kms` | `custodial` | custodial_wallet | 🟠 **high** | `hybrid-kem key wrap + HSM/KMS with PQC` |
-| `ecadd` | `ecadd` | smart_contract | 🟡 **medium** | `ml-dsa-65` |
-| `ecmul` | `ecmul` | smart_contract | 🟡 **medium** | `ml-dsa-65` |
-| `jwt` | `jwt` | general | 🟡 **medium** | `ml-dsa-65` (post-quantum JWT / hybrid JOSE) |
-| `tls` | `tls` | general | 🟢 **low** | `hybrid-kem-v2` (TLS 1.3 hybrid KEM, e.g. X25519MLKEM768) |
-| `tls_legacy_config` | `tls-legacy` | protocol | 🟠 **high** | `TLS 1.3 with X25519MLKEM768 hybrid key exchange` |
-| `jwt_config` | `jwt` | general | 🟡 **medium** | `ml-dsa-65` (post-quantum JWT / hybrid JOSE) |
-| `ssh_config` | `ssh` | protocol | 🟠 **high** | `ML-DSA-65 host keys + mlkem768x25519-sha256 KEX` |
-| `manifest_dependency` | rsa/ecdsa/secp256k1/ed25519/jwt/crypto-dependency | dependency | 🟠 **high** or 🟡 **medium** | per-scheme replacement |
-| `obsolete_hybrid_draft` | `obsolete-hybrid` | general | 🟡 **medium** | `X25519MLKEM768` |
-| `kyber_draft` | `kyber-draft` | general | 🟡 **medium** | `ML-KEM-768 (FIPS 203) / hybrid-kem-v2` |
-| `dilithium_draft` | `dilithium-draft` | general | 🟡 **medium** | `ML-DSA-65 (FIPS 204)` |
+| `secp256k1` | `secp256k1` | blockchain | 🔴 critical | `ml-dsa-65` |
+| `ecdsa` | `ecdsa` | blockchain | 🔴 critical | `ml-dsa-65` |
+| `ed25519` | `ed25519` | blockchain | 🔴 critical | `ml-dsa-65` |
+| `rsa` | `rsa` | general | 🟠 high | `ml-dsa-65` |
+| `ecdh` | `ecdh` | general | 🟠 high | `hybrid-kem` |
+| `bip32` | `bip32` | wallet | 🟠 high | `derive_address (ml-dsa-65)` |
+| `bip39` | `bip39` | wallet | 🟠 high | `derive_address (ml-dsa-65)` |
+| `ecrecover` | `ecrecover` | smart_contract | 🟠 high | `ml-dsa-65` (off-chain / precompile migration) |
+| `custodial_kms` | `custodial` | custodial_wallet | 🟠 high | `hybrid-kem` key wrap + HSM/KMS with PQC support |
+| `ecadd` | `ecadd` | smart_contract | 🟡 medium | `ml-dsa-65` |
+| `ecmul` | `ecmul` | smart_contract | 🟡 medium | `ml-dsa-65` |
+| `jwt` | `jwt` | general | 🟡 medium | `ml-dsa-65` (post-quantum JWT or hybrid JOSE) |
+| `tls` | `tls` | general | 🟢 low | `hybrid-kem-v2` (TLS 1.3 hybrid KEM, e.g. X25519MLKEM768) |
+| `tls_legacy_config` | `tls-legacy` | protocol | 🟠 high | TLS 1.3 with X25519MLKEM768 hybrid key exchange |
+| `jwt_config` | `jwt` | general | 🟡 medium | `ml-dsa-65` (post-quantum JWT or hybrid JOSE) |
+| `ssh_config` | `ssh` | protocol | 🟠 high | ML-DSA-65 host keys + `mlkem768x25519-sha256` KEX |
+| `manifest_dependency` | per package | dependency | critical / high / medium | per-scheme replacement |
+| `obsolete_hybrid_draft` | `obsolete-hybrid` | general | 🟡 medium | `X25519MLKEM768` |
+| `kyber_draft` | `kyber-draft` | general | 🟡 medium | `ML-KEM-768` (FIPS 203) / `hybrid-kem-v2` |
+| `dilithium_draft` | `dilithium-draft` | general | 🟡 medium | `ML-DSA-65` (FIPS 204) |
 
-Patterns cover Python, Solidity, JavaScript/TypeScript, Go, Rust, and other text files. Beyond line regexes, file/context detectors inventory dependency manifests (`package.json`, `requirements*.txt`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `Gemfile`, `composer.json`, `pom.xml`, `build.gradle*`, ...) into `manifest_packages`, flag classic SSH config/keys (`ssh-rsa`, `ssh-dss`, `diffie-hellman-group*`, `curve25519-sha256`, ...), legacy TLS/SSL (`TLSv1`, `TLS 1.0/1.1`, `SSLv2/3`), JWT `alg` values (`RS*`/`ES*`/`PS*`/`EdDSA`) and obsolete draft PQC names (`X25519Kyber768Draft00`, `Kyber768`, `Dilithium3`). Rules avoid double-counting the same scheme on one line (SSH spans and manifest dependencies take precedence over generic tokens). **Heuristic** — can flag comments/docs, can miss custom/obfuscated or compiled crypto; manifest matching is a name inventory, not a version/vulnerability audit.
+Patterns cover Python, Solidity, JavaScript/TypeScript, Go, Rust, and other text files. Context-aware detectors add:
 
-Each finding: `rule`, `scheme`, `category`, `severity`, `quantum_broken`, `detail`, `file` (repo-relative), `line`, `code`, `message`, `recommendation`, `migration_target`.
+- **Dependency manifests** (`package.json`, `requirements*.txt`, `pyproject.toml`, `setup.py`, `setup.cfg`, `Pipfile`, `Cargo.toml`, `go.mod`, `Gemfile`, `composer.json`, `pom.xml`, `build.gradle*`, `pubspec.yaml`, `vcpkg.json`, `conanfile.*`): crypto packages are inventoried into `manifest_packages` and reported as `manifest_dependency` with `detail: <package>`. Severity follows the package scheme (`ecdsa`/`secp256k1`/`ed25519`: critical, `rsa`: high, `jwt`/crypto-dependency: medium).
+- **SSH config/keys**: `ssh-rsa`, `ssh-dss`, `ssh_host_dsa_key`, `ssh_host_rsa_key`, `id_dsa`, `id_rsa`, `diffie-hellman-group*`, `curve25519-sha256`, `rsa-sha2-*`, and cert variants.
+- **Legacy TLS/SSL**: `TLSv1`, `TLS 1.0`, `TLS 1.1`, `SSLv2`, `SSLv3`, `PROTOCOL_TLSv1*` (TLS 1.3 is not flagging as legacy).
+- **JWT configuration**: `alg`/`algorithm` set to `RS*`, `ES*`, `PS*`, or `EdDSA` when a generic `jwt` rule did not already match.
+- **Obsolete draft PQC names**: `X25519Kyber768Draft00`/`X25519Kyber768`, draft `Kyber512/768/1024`, and draft `Dilithium2..5`.
 
-Report includes: `status`, `scanned_at`, `files_scanned`, `finding_count`, `quantum_risk` (highest severity or `none`), `quantum_broken_count`, `findings`, `schemes_detected`, `categories_detected`, `manifest_packages`, `summary` (by scheme/category/severity).
+Each finding includes: `rule`, `scheme`, `category`, `severity`, `quantum_broken`, `detail`, `file` (repo-relative for directory scans), `line`, `code`, `message`, `recommendation`, and `migration_target`.
 
-**CBOM / SARIF / CI gating:** `--cbom <path>` writes a CycloneDX 1.6 CBOM (cryptographic-asset components with `cryptoProperties`/evidence, library components for manifest packages, vulnerabilities `CC-PQC-*` with severity/`affects`); `--sarif <path>` writes SARIF 2.1.0 rules/results (critical/high -> error, medium -> warning, low -> note, locations, snippet, `partialFingerprints.cloudCivilizationFindingV1`); `--fail-on {never,any,low,medium,high,critical}` exits `1` when findings meet the threshold while still writing outputs (JSON includes `fail_on`, `failed_on`, `cbom`, `sarif`, `sarif_rules`, `sarif_results`).
+Scan reports include: `status`, `scanned`, `scanned_at`, `files_scanned`, `finding_count`, `quantum_risk` (highest severity or `none`), `quantum_broken_count`, `findings`, `schemes_detected`, `categories_detected`, `manifest_packages`, and `summary` (`by_scheme`, `by_category`, `by_severity`).
 
-### 📐 Migration Planner (`pqc plan`)
+> **Heuristic, not a cryptographic audit.** Rules can flag comments/docs and can miss custom, obfuscated, or compiled crypto; manifest matching is name-based inventory, not a version or vulnerability audit.
 
-Turns a scan report into an ordered migration plan:
-- `migrations`: one entry per detected scheme, sorted critical → high → medium → low, with `scheme`, `replacement`, `priority`, `quantum_broken`, `finding_count`, `categories`, `description`, code `example`
-- `recommended_address_scheme`: `ml-dsa-65`
-- `recommended_kem`: `hybrid-kem`; `recommended_kem_v2`: `hybrid-kem-v2`; `recommended_tls_group`: `X25519MLKEM768`
-- `manifest_packages`: inventoried dependency packages
-- `steps`: six-step hybrid transition checklist (inventory, generate keys, parallel classical+PQC transition, derive PQ addresses, wrap custodial keys, test round-trip/tamper/determinism)
+### CBOM, SARIF, and CI Gating
 
-**Benchmarks (`pqc bench`):** wall-clock microbenchmark of keygen/sign/verify or keygen/encapsulate/decapsulate; `--scheme` repeatable (default `ml-dsa-65`, `ml-kem-768`, `hybrid-kem-v2`), `--iterations` 1..100 (default 3), `--quick` forces 1, `--backend` follows backend policy. Results report `mean_ms`, `total_ms`, `ops_per_second` per operation with an explicit note that this is not a side-channel/constant-time evaluation and the reference backend is not constant-time or audited.
+`pqc scan` and `pqc plan` support machine-readable outputs and gating:
 
-### 🏗️ Work Order Scaffold (`pqc draft` / `pqc fix`)
+```bash
+python -m civilization pqc scan . --output report.json \
+  --cbom cbom.json --sarif results.sarif --fail-on high --json
+```
 
-Writes to `workspace/<name>-pqc/` (or next to `--output`):
+- `--cbom <path>` writes a **CycloneDX 1.6 Cryptography BOM**: `cryptographic-asset` components per detected scheme (with `cryptoProperties`, evidence occurrences, severity, `quantumBroken`, migration target, finding count), `library` components for `manifest_packages`, and `CC-PQC-*` vulnerabilities with severity ratings and `affects` references.
+- `--sarif <path>` writes **SARIF 2.1.0**: one rule per rule id and one result per finding with locations (`%SRCROOT%` URIs), snippet, severity level mapping (`critical`/`high` → `error`, `medium` → `warning`, `low` → `note`), `partialFingerprints.cloudCivilizationFindingV1`, and PQC properties.
+- `--fail-on {never,any,low,medium,high,critical}` (default `never`) exits `1` when any finding meets or exceeds the threshold (`any` = at least one finding). Outputs are still written, and JSON reports include `fail_on`, `failed_on`, `cbom`, `sarif`, `sarif_rules`, and `sarif_results`.
+
+### Migration Planner and Benchmarks
+
+`pqc plan` turns a scan into an ordered migration plan:
+
+- `migrations`: one entry per detected scheme, sorted critical → high → medium → low, with `scheme`, `replacement`, `priority`, `quantum_broken`, `finding_count`, `categories`, `description`, and a backend-aware code `example`.
+- `recommended_address_scheme: "ml-dsa-65"`; `recommended_kem: "hybrid-kem"` (kept for compatibility); `recommended_kem_v2: "hybrid-kem-v2"`; `recommended_tls_group: "X25519MLKEM768"`.
+- `manifest_packages`: dependency packages inventoried from manifests.
+- `steps`: six-step hybrid transition checklist (inventory, generate keys, parallel classical + PQC transition, derive PQ addresses, wrap custodial keys, test round-trip/tamper/determinism).
+
+`pqc bench` runs wall-clock microbenchmarks:
+
+```bash
+python -m civilization pqc bench --quick --json
+python -m civilization pqc bench --backend reference --scheme ml-dsa-65 \
+  --scheme hybrid-kem-v2 --iterations 5 --json
+```
+
+- `--scheme` is repeatable (default `ml-dsa-65`, `ml-kem-768`, `hybrid-kem-v2`); `pq-ots` is rejected.
+- `--iterations` is `1..100` (default `3`); `--quick` forces `1`; `--backend` obeys PQC policy.
+- Results report `scheme`, `kind`, resolved `backend`, `iterations`, `hedged`, and per-operation `total_ms`, `mean_ms`, `ops_per_second`.
+- Benchmarks are noisy Python timing only — **not** a side-channel or constant-time evaluation and not production throughput evidence.
+
+### Work Order Scaffold and Signing
+
+`pqc draft` (alias `pqc fix`) writes:
 
 | Path | Contents |
 | :--- | :--- |
-| `<name>-pqc-report.json` | Scan report (`record_artifacts`) |
-| `<name>-pqc-plan.json` | Migration plan (`record_artifacts`) |
-| `workorder.json` | Draft Work Order (`draft: true`, `pr_draft: true`, `allow_protected_files: false`) |
-| `pqc_bridge.py` | **Backend-aware** bridge calling `civilization.pqc_backend` (ML-KEM, ML-DSA, hybrid KEM, addresses, seal) |
-| `PQC_MIGRATION.md` | Migration notes for scanned project |
-| `context-pack.md` | Human-readable PQC context pack (detected schemes, plan steps, honest limitations) |
+| `workspace/<name>-pqc-report.json` | Scan report |
+| `workspace/<name>-pqc-plan.json` | Migration plan |
+| `workspace/<name>-pqc/workorder.json` (or `--output`) | Draft Work Order (`draft: true`, `pr_draft: true`, `allow_protected_files: false`) |
+| `workspace/<name>-pqc/pqc_bridge.py` | Backend-aware bridge calling `civilization.pqc_backend` (ML-KEM, ML-DSA, hybrid KEM, addresses, seal) |
+| `workspace/<name>-pqc/PQC_MIGRATION.md` | Migration notes for the scanned project |
+| `workspace/<name>-pqc/context-pack.md` | Human-readable PQC context pack (detected schemes, plan steps, honest limitations) |
 
-The Work Order adds `pqc/pqc_bridge.py` and `pqc/PQC_MIGRATION.md` to target repo and verifies with:
+With `--output`, all scaffold files are written next to the output JSON so relative `from` templates resolve. The generated Work Order adds `pqc/pqc_bridge.py` and `pqc/PQC_MIGRATION.md` and verifies with:
+
 ```bash
 python -c "from civilization.pqcrypto import self_test; r=self_test(); assert r['status']=='ok', r['failed']"
 ```
 
-Target repo must have `civilization` importable in verification environment (e.g., `pip install -e .` or vendored).
+The target repository must have `civilization` importable in the verification environment (for example `pip install -e .` or vendored). The generated Work Order is still a draft: Builder validation, Reviewer, and the human approval gate all apply.
 
-### ✍️ Signed Work Orders
-
-`pqc draft --sign-key` or `pqc sign-workorder` attaches:
+**ML-DSA Work Order signatures (v1).** `pqc draft --sign-key` or `pqc sign-workorder` attaches:
 
 ```json
 "signature": {
@@ -536,47 +795,47 @@ Target repo must have `civilization` importable in verification environment (e.g
 }
 ```
 
-**Signed payload:** `SHA-256` of canonical JSON (sorted keys, compact separators) containing:
-- `format: "cloud-civilization/workorder-signing/v1"`
-- Work Order with `signature` removed
-- `from_digests` mapping every `from` template path → SHA-256 of its bytes
+The signed payload is `SHA-256` of canonical JSON (sorted keys, compact separators) containing `format: "cloud-civilization/workorder-signing/v1"`, the Work Order with `signature` removed, and `from_digests` mapping every `from` template path to its SHA-256. **Signing binds both Work Order fields and template contents.** Only `ml-dsa-44/65/87` keys are accepted; `pq-ots` is rejected. Pass `--hedged` to request hedged ML-DSA signing.
 
-→ **Signing binds both Work Order fields and template contents.**
+**Hybrid v2 signatures (optional, requires `cryptography`).** Generate an Ed25519 key with `pqc keygen-ed25519` and pass `--ed25519-key <secret.json>` to `pqc draft`/`fix` or `pqc sign-workorder`. The stored signature uses `format: "cloud-civilization/workorder-signature/v2"` with the same top-level ML-DSA fields plus:
 
-Only `ml-dsa-44/65/87` keys accepted for the ML-DSA component; `pq-ots` **rejected** for Work Orders (one-time, reference-only). Pass `--hedged` to request hedged ML-DSA signing.
-
-**Hybrid v2 (optional, requires `cryptography`):** generate an Ed25519 key with `pqc keygen-ed25519` and pass `--ed25519-key <secret.json>` to `pqc draft`/`fix` or `pqc sign-workorder`. The stored signature uses `cloud-civilization/workorder-signature/v2` with the same top-level ML-DSA fields plus an `ed25519` object (`algorithm`, `backend`, `context: cloud-civilization/workorder/ed25519/v1`, `public_key_fingerprint`, `value`). Both components sign the same digest; Ed25519 signs `context + b"\0" + digest`. Without `--ed25519-key`, v1 is preserved.
-
-**Verification:**
-```bash
-python -m civilization pqc verify-workorder workorder.json --key trusted.public.json --ed25519-key signer-ed.public.json --json
+```json
+"ed25519": {
+  "algorithm": "ed25519",
+  "backend": "cryptography",
+  "context": "cloud-civilization/workorder/ed25519/v1",
+  "public_key_fingerprint": "sha3-256:...",
+  "value": "<base64 signature>"
+}
 ```
-`--key` and `--ed25519-key` are repeatable for key rotation (and Ed25519 files passed via `--key` are auto-detected). A v2 signature fails closed unless both a trusted ML-DSA key and a trusted Ed25519 key verify; configuring Ed25519 trust keys makes v1 signatures fail closed. Reports include the verified `public_key_fingerprint`, `ed25519_public_key_fingerprint` (v2), and the configured `trusted_key_fingerprints` / `trusted_ed25519_key_fingerprints` lists.
 
-**Trust anchor enforcement:** Pass repeatable `--workorder-pubkey <public.json>` and `--workorder-ed25519-pubkey <public.json>` (or set `CLOUD_CIVILIZATION_WORKORDER_PUBKEY` / `CLOUD_CIVILIZATION_WORKORDER_ED25519_PUBKEY`, multiple paths joined by `os.pathsep`) to `build`, `orchestrate`, `resume`/`retry`, `publish`. When configured:
-- Missing / tampered / wrong-key / wrong-scheme signature (or a hybrid downgrade) → **fail closed before any mutation/push**
-- Without trust anchor → signed Work Orders accepted, reported as `unverified` in Builder/Publisher reports
-- Unsigned Work Orders → behave as before; policy `[pqc] require_signed_workorders = true` forces a trust anchor
-- Signing **never bypasses** Builder, Reviewer, or human approval gates
+Both components sign the same digest; Ed25519 signs `context + b"\0" + digest`. Without `--ed25519-key`, v1 is preserved.
 
-### 🧪 Reference Toolkit (`civilization/pqcrypto.py`)
+**Verification.** `pqc verify-workorder` accepts repeatable `--key` (ML-DSA; Ed25519 files passed via `--key` are auto-detected) and repeatable `--ed25519-key` for key rotation. A v2 signature fails closed unless both a trusted ML-DSA key and a trusted Ed25519 key verify; configuring Ed25519 trust keys makes v1 signatures fail closed. Reports include `public_key_fingerprint`, `ed25519_public_key_fingerprint` (v2), `trusted_key_fingerprints`, and `trusted_ed25519_key_fingerprints`.
+
+**Trust-anchor enforcement.** Pass repeatable `--workorder-pubkey <public.json>` and `--workorder-ed25519-pubkey <public.json>` (or set `CLOUD_CIVILIZATION_WORKORDER_PUBKEY` / `CLOUD_CIVILIZATION_WORKORDER_ED25519_PUBKEY`, multiple paths separated by `os.pathsep`; explicit flags win) to `build`, `orchestrate`, `resume`/`retry`, and `publish`. When configured:
+
+- Missing, tampered, wrong-key, or wrong-scheme signatures (including a hybrid downgrade) **fail closed before any mutation or push**.
+- Without a trust anchor, signed Work Orders are accepted but reported as `unverified` in Builder/Publisher reports; unsigned Work Orders behave as before.
+- Policy `[pqc] require_signed_workorders = true` makes a trust anchor mandatory in Builder/Publisher even without a flag.
+- **Signing never bypasses Builder, Reviewer, or human approval gates.**
+
+### Reference Toolkit
 
 | Scheme | Standard | Public Key | Secret Key | Signature / Ciphertext |
 | :--- | :--- | ---: | ---: | ---: |
-| `ml-kem-768` | FIPS 203 | 1184 B | 2400 B | 1088 B ct, 32 B ss |
-| `ml-dsa-44` | FIPS 204 | 1312 B | 2560 B | 2420 B sig |
-| `ml-dsa-65` | FIPS 204 | 1952 B | 4032 B | 3309 B sig |
-| `ml-dsa-87` | FIPS 204 | 2592 B | 4896 B | 4627 B sig |
-| `hybrid-kem` | X25519 (RFC 7748) + ML-KEM-768 | 1216 B | 2432 B | 1120 B ct, 32 B ss |
-| `hybrid-kem-v2` | X25519 + ML-KEM-768 (X-Wing-style transcript combiner) | 1216 B | 2432 B | 1120 B ct, 32 B ss |
-| `pq-ots` | WOTS+-style (Keccak-256) | 32 B | 32 B | 2144 B sig |
-
-**API highlights:**
+| `ml-kem-768` | FIPS 203 | 1184 B | 2400 B | 1088 B ct, 32 B shared secret |
+| `ml-dsa-44` | FIPS 204 | 1312 B | 2560 B | 2420 B signature |
+| `ml-dsa-65` | FIPS 204 | 1952 B | 4032 B | 3309 B signature |
+| `ml-dsa-87` | FIPS 204 | 2592 B | 4896 B | 4627 B signature |
+| `hybrid-kem` | X25519 (RFC 7748) + ML-KEM-768 | 1216 B | 2432 B | 1120 B ct, 32 B shared secret |
+| `hybrid-kem-v2` | X25519 + ML-KEM-768 (X-Wing-style transcript combiner) | 1216 B | 2432 B | 1120 B ct, 32 B shared secret |
+| `pq-ots` | WOTS+-style hash-based OTS (Keccak-256) | 32 B | 32 B | 2144 B signature |
 
 ```python
 from civilization import pqcrypto, pqc_backend, pqc_ops
 
-# Generic backend-aware primitives (auto → native when installed, else reference)
+# Generic backend-aware primitives (auto -> native when installed, else reference)
 pk, sk = pqc_backend.generate_keypair("ml-dsa-65")
 sig = pqc_backend.sign("ml-dsa-65", sk, b"tx", ctx=b"wallet")
 assert pqc_backend.verify("ml-dsa-65", pk, b"tx", sig, ctx=b"wallet")
@@ -586,7 +845,7 @@ kem_pk, kem_sk = pqc_backend.generate_keypair("hybrid-kem")
 envelope = pqc_backend.encrypt(b"secret", kem_pk, scheme="hybrid-kem", aad=b"vault-1")
 assert pqc_backend.decrypt(envelope, kem_sk, aad=b"vault-1") == b"secret"
 
-# File-based key files, signatures and Work Orders
+# File-based key files, signatures, and Work Orders
 info = pqc_ops.write_keypair("keys", "ml-dsa-65", name="wallet")
 pqc_ops.sign_file("tx.bin", "tx.sig", info["secret_key_path"], context="wallet")
 assert pqc_ops.verify_file("tx.bin", "tx.sig", info["public_key_path"], context="wallet")["valid"]
@@ -608,253 +867,342 @@ addr = pqcrypto.derive_address(pk, "ml-dsa-65")      # starts with "pqc1"
 assert pqcrypto.verify_address(pk, addr, "ml-dsa-65")
 ```
 
-Address format: `<hrp>1<version byte><20-byte SHA3-256(pk)><4-byte checksum>`.
+- `seal`/`open_sealed` is a reference encrypt-then-MAC construction (SHAKE256 keystream + HMAC-SHA3-256 tag) — **not a standardized AEAD and not audited**.
+- Invalid keys, lengths, seeds, parameters, addresses, or tampered envelopes raise `PQCryptoError` (a `ValueError` subclass); `ml_dsa_verify`/`pq_ots_verify`/`pqc_backend.verify` return `False` for malformed signatures.
+- ML-KEM decapsulation uses implicit rejection (tampered ciphertext yields a different shared secret) and rejects corrupted secret keys. ML-KEM decapsulation key layout follows FIPS 203: `dk_pke(1152) || ek(1184) || H(ek)(32) || z(32)`.
 
-`seal`/`open_sealed` = reference encrypt-then-MAC (SHAKE256 keystream + HMAC-SHA3-256 tag) — **not a standardized AEAD, not audited**. Prefer AES-256-GCM (`cryptography`) in production; envelope layer uses it by default when available.
+### Integrations
 
-Errors for invalid keys/lengths/seeds/parameters/addresses/tampered envelopes raise `PQCryptoError` (a `ValueError` subclass); `ml_dsa_verify`/`pq_ots_verify`/`pqc_backend.verify` return `False` for malformed signatures. ML-KEM decapsulation uses implicit rejection (tampered ciphertexts → different shared secret) and rejects corrupted secret keys.
+- **HTML reports / dashboard** — `<name>-report.html` includes a "Post-quantum cryptography" section (risk badge, findings, quantum-broken count, detected schemes, migration targets, plan steps); `dashboard.html` includes a PQC risk column.
+- **Status** — discovers `*-pqc-report.json` / `*-pqc-plan.json`, adds `pqc_risk`, `pqc_findings`, `pqc_schemes`, `pqc_next_action`, artifact flags, a `PQC` table column, and a `[PQC]` next-action line.
+- **Memory** — records `pqc: {quantum_risk, findings, quantum_broken_count, schemes, migrations}`; `sync-all` discovers PQC-only targets; PQC/quantum keywords classify lessons as `security`.
+- **Doctor** — optional `pqc` check runs the quick backend-aware self-test and reports selected/native backend availability.
+- **Draft Assistant** — when PQC artifacts exist, adds a "Post-quantum cryptography" section to the context pack and `context.pqc` (`scan`/`plan`) to the draft Work Order.
+- **Builder/Publisher** — optional ML-DSA (v1) or hybrid ML-DSA + Ed25519 (v2) Work Order verification with single or rotated trust anchors, recorded in `workorder_signature`.
 
-### 🔗 Integrations
-
-- **HTML Reports / Dashboard**: `<name>-report.html` includes "Post-quantum cryptography" section (risk badge, findings, quantum-broken count, detected schemes, migration targets, plan steps); `dashboard.html` includes PQC risk column
-- **Status**: Discovers `*-pqc-report.json` / `*-pqc-plan.json` artifacts; adds `pqc_risk`, `pqc_findings`, `pqc_schemes`, `pqc_next_action`, artifact flags, a `PQC` table column, and a `[PQC]` next-action line
-- **Memory**: `memory sync` records `pqc: {quantum_risk, findings, quantum_broken_count, schemes, migrations}`; `memory sync-all` discovers PQC-only targets; `memory summary` exposes `pqc_risk`; PQC/quantum keywords classify lessons as `security`
-- **Doctor**: Optional `pqc` check runs `pqc_backend.self_test("auto", quick=True)` and reports selected backend + native availability
-- **Draft Assistant**: When PQC artifacts exist, `draft` adds "Post-quantum cryptography" section to context pack and `context["pqc"]` (`scan`/`plan`) to draft Work Order
-- **Builder/Publisher**: Optional Work Order ML-DSA (v1) or hybrid ML-DSA + Ed25519 (v2) signature verification with single/rotated trust anchors, fail-closed via flags, env vars or policy; status recorded in `workorder_signature` in reports
-
-### ⚠️ Honest Limitations
-
-> **The pure-Python reference fallback in `civilization/pqcrypto.py` is for tests, education, and migration scaffolding. It is NOT constant-time, has NOT been independently audited, and is NOT FIPS/ACVP certified. The test suite runs a small subset of NIST ACVP FIPS 203/204 known-answer vectors as regression checks, not full ACVP/CAVP validation. Do NOT use it to protect real funds.**
-
-- Native backends (`pqcrypto`/PQClean, `oqs`/liboqs) are **optional**; absent from the default dependency-free CI job and exercised by a separate `native-pqc` job when installable; they are **not FIPS-validated merely by being installed**
-- Native ML-DSA signing is **always hedged**; reference signing is deterministic by default and hedged with `--hedged`; test seeds and explicit randomness are **reference-only**
-- `pq-ots` is **single-use only and reference-only**; reusing a secret key leaks the ability to forge signatures; Work Orders reject `pq-ots`
-- `seal`/`open_sealed` and `reference-dem` envelope are **reference constructions, not standardized AEADs**
-- Key files are plain v1 JSON by default; opt-in v2 encryption (`scrypt`/Argon2id + AES-256-GCM) relies on optional `cryptography` and passphrase quality; permissions, ACL/DPAPI helpers and zeroization are best-effort, not a substitute for HSM/KMS or OS key store
-- Default PQC policy is backward compatible and permissive; enable `[pqc]` policy restrictions in production
-- Scanner is regex-based; skips binaries/build/vendor directories; can miss custom/obfuscated/manifest-only crypto; can flag documentation/comments
-- PQC artifacts are **advisory** and **never bypass** Builder, Reviewer, or human approval gates
-- Work Order signature enforcement is **opt-in** via trust anchor or policy; without one, signatures reported as `unverified`
-- Full `pqc selftest` on reference backend takes a few seconds (pure Python ML-DSA-65/87 & ML-KEM-768); `--quick` used by `doctor` for speed
-
-**Production guidance:** Use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) or vendor HSM/KMS with FIPS 203/204 support for real funds. Follow the hybrid migration plan.
-
-👉 **Complete guide:** [`docs/PQC.md`](docs/PQC.md)
+See [`docs/PQC.md`](docs/PQC.md) for production guidance and complete reference details.
 
 ---
 
-## 📁 Repository Structure
+## Workspace and Repository Layout
 
-```
+### Workspace Artifacts
+
+All generated state lives under the workspace (default `<repo>/workspace/`, or `--workspace` / `CLOUD_CIVILIZATION_WORKSPACE`). Runtime artifacts are local and git-ignored.
+
+| Path | Producer | Contents |
+| :--- | :--- | :--- |
+| `<name>/` | Architect | Cloned target repository |
+| `<name>/graphify-out/graph.json` | graphify (optional) | Structural code graph |
+| `<name>-blueprint.json` | Architect | Summary, statistics, gaps, proposed steps, evidence, graph signals, relevant lessons |
+| `<name>-build-report.json` | Builder | Status, steps/command results, written/removed files, commit, patch path, rollback, sandbox/container metadata |
+| `<name>-<branch>.patch` | Builder | Full `git format-patch` output |
+| `<name>-review-report.json` | Reviewer | Changed files, findings, blocking count, test results, verdict, `head_commit`, `base_commit`, `workorder_sha256`, lessons, PR feedback |
+| `<name>-workorder-draft.json` | Draft Assistant | Blueprint-derived Work Order skeleton (`files: []`, `commands: []`, `draft: true`, `pr_draft: true`, `context`) |
+| `<name>-context-pack.md` | Draft Assistant | Markdown context pack (gaps, steps, evidence, lessons, PR feedback, PQC context) |
+| `<name>-pqc-report.json` | PQC | Scan report |
+| `<name>-pqc-plan.json` | PQC | Ordered migration plan |
+| `<name>-pqc/` | PQC (`draft`/`fix`) | Draft migration Work Order, backend-aware bridge, `PQC_MIGRATION.md`, `context-pack.md` |
+| `<name>-pr-feedback.json` | Publisher/Feedback | PR comments/reviews, `changes_requested`, counts |
+| `<name>-report.html` | Report/Orchestrator/Publisher | Escaped static HTML target report |
+| `dashboard.html` | Report/Orchestrator/Publisher/Status | Workspace-wide dashboard |
+| `<name>-pipeline.json` | Orchestrator/Publisher | Status, repo URL, base, timestamps, stage history, `resumed_from` |
+| `<name>-publish-report.json` | Publisher | Upstream, fork, branch, base, PR URL/number, approval/publication time, `updated_existing`, labels, reviewers, notifications |
+| `<name>-pr-body.md` | Publisher | Pull Request body |
+| `.locks/<name>.lock` | Lock | Active per-target lock (pid, token, command, acquired_at) |
+| `.sandbox/<name>/` | Builder/Reviewer | Isolated `home/`, `tmp/`, `cache/`, Go cache when sandbox mode is enabled |
+| `focus.json` | Focus | Active single-project focus |
+| `last-sweep.json` | Loop | Last Scout or focused sweep summary |
+
+### Repository Structure
+
+```text
 .
-├── civilization/            # Unified Python package and CLI
-│   ├── cli.py               # argparse entry point for all commands
-│   ├── common.py            # paths, JSON I/O, subprocess runner, logging, Git hook disabling
-│   ├── sandbox.py           # env credential scrubbing, command allowlist, isolated HOME/TMP
-│   ├── state.py             # PipelineStatus enum + validated transitions
-│   ├── workorder.py         # Work Order schema validation + safe paths
-│   ├── scout.py             # GitHub repository search
-│   ├── architect.py         # clone, graphify extraction, structural scan, blueprint
-│   ├── builder.py           # apply Work Order, verify, rollback, commit, patch
-│   ├── reviewer.py          # full-file + diff audit, test runner, verdict, PR feedback, lessons
-│   ├── orchestrator.py      # analyze -> build -> review -> human gate, resume, locks
-│   ├── publisher.py         # gated fork/push/PR creation, existing-PR update, PR feedback
-│   ├── lock.py              # per-target workspace locks (pid/token, stale detection)
-│   ├── cleanup.py           # workspace housekeeping (.sandbox, stale locks, *.tmp)
-│   ├── drafter.py           # Work Order draft skeleton + context pack from a blueprint
-│   ├── report.py            # static escaped HTML target reports + workspace dashboard
-│   ├── notify.py            # optional webhook / Telegram notifications
-│   ├── focus.py             # persisted single-project focus + loop override
-│   ├── pqcrypto.py          # pure-Python reference PQC primitives (ML-KEM, ML-DSA, hybrid KEM v1/v2, addresses)
-│   ├── pqc_policy.py        # [pqc] policy validation and fail-closed backend rules
-│   ├── pqc_backend.py       # PQC backend selection (pqcrypto/oqs/reference), envelopes, self-test
-│   ├── pqc_ops.py           # key files, addresses, file sign/verify, envelopes, signed Work Orders
-│   ├── pqc.py               # PQC scanner, migration planner, Work Order/scaffold generator
-│   ├── loop.py              # one Scout -> Architect sweep (or focused-project sweep)
-│   ├── memory.py            # collective memory ledger, lesson categories/search, graph sync
-│   ├── doctor.py            # local toolchain/auth/workspace diagnostics
-│   └── status.py            # workspace-wide status overview, watch mode, dashboard
-├── agents/                  # Role identities + legacy prototype wrappers
-├── core/                    # Legacy loop/memory wrappers
-├── workorders/              # Reproducible Work Orders from the reference repairs
-├── memory/                  # Collective memory ledger and LESSONS.md
+├── civilization/              # Python package and CLI
+│   ├── cli.py                 # argparse entry point for all top-level commands
+│   ├── config.py              # .civilization.toml loading/validation, secret rejection
+│   ├── common.py              # paths, JSON I/O, subprocess runner, logging, Git hook isolation
+│   ├── sandbox.py             # env scrubbing, command allowlist, container command builder
+│   ├── state.py               # PipelineStatus enum + validated transitions
+│   ├── workorder.py           # Work Order schema validation + safe paths
+│   ├── scout.py               # GitHub repository search
+│   ├── architect.py           # clone, graphify extraction, structural scan, blueprint
+│   ├── drafter.py             # draft Work Order skeleton + context pack
+│   ├── builder.py             # apply Work Order, verify, rollback, commit, patch, trust gate
+│   ├── reviewer.py            # full-file + diff audit, tests, verdict, feedback, lessons
+│   ├── orchestrator.py        # analyze -> build -> review -> human gate, locks, resume
+│   ├── publisher.py           # gated fork/push/PR, existing-PR update, feedback, trust gate
+│   ├── lock.py                # per-target workspace locks
+│   ├── cleanup.py             # sandbox/lock/tmp housekeeping
+│   ├── report.py              # static escaped HTML reports + dashboard
+│   ├── notify.py              # optional webhook / Telegram notifications
+│   ├── focus.py               # persisted single-project focus
+│   ├── loop.py                # one Scout -> Architect sweep or focused sweep
+│   ├── memory.py              # collective memory ledger, lessons, search, graph sync
+│   ├── doctor.py              # toolchain/auth/workspace diagnostics
+│   ├── status.py              # workspace-wide status, watch mode, dashboard
+│   ├── demo.py                # offline synthetic-repo end-to-end demo
+│   ├── doccheck.py            # Markdown link/anchor, version, and CLI doc checks
+│   ├── pqcrypto.py            # pure-Python reference PQC primitives
+│   ├── pqc_policy.py          # [pqc] policy validation and fail-closed backend rules
+│   ├── pqc_backend.py         # backend selection (pqcrypto/oqs/reference), envelopes, self-test
+│   ├── pqc_ops.py             # key files, addresses, signatures, envelopes, signed Work Orders
+│   └── pqc.py                 # PQC scanner, planner, CBOM/SARIF, bench, scaffold generator
+├── agents/                    # Role identities + backward-compatible wrapper entry points
+├── core/                      # Legacy loop/memory wrappers
+├── workorders/                # Reproducible Work Orders from the reference repairs
+├── memory/                    # Collective memory ledger snapshot + LESSONS.md
 ├── docs/
-│   ├── ARCHITECTURE.md      # Components, state machine, artifacts, safety model
-│   ├── PQC.md               # Post-quantum cryptography guide, commands, honest limitations
-│   ├── WORK_ORDER.md        # Work Order schema and execution semantics
-│   └── UPGRADE.md           # Version upgrade guide
-├── tools/fix_workorder.py   # Helper to inline `from` file references
-├── tests/                   # pytest suite (unit + end-to-end with local git repos)
-├── .github/workflows/ci.yml # Lint + tests on Python 3.10 and 3.12
-├── pyproject.toml           # Packaging, console script, ruff/pytest config
-├── THIRD_PARTY_NOTICES.md   # Upstream licenses for Work Order templates
-└── LICENSE                  # MIT
+│   ├── ARCHITECTURE.md        # Components, state machine, artifacts, safety model, exit codes
+│   ├── PQC.md                 # PQC guide, commands, policy, formats, production guidance
+│   ├── WORK_ORDER.md          # Work Order schema, execution semantics, examples
+│   └── UPGRADE.md             # Version upgrade guide
+├── tools/fix_workorder.py     # Inline `from` templates into a self-contained Work Order
+├── tests/                     # 324-test pytest suite (unit + end-to-end with local git repos)
+│   └── vectors/acvp_kat.json  # Small FIPS 203/204 ACVP KAT subset for regression tests
+├── .github/workflows/
+│   ├── ci.yml                 # Lint + docs checks + tests on Ubuntu/Windows, Python 3.10/3.12
+│   └── release.yml            # Tag verify, build/smoke-test, attest, PyPI publish, GitHub release
+├── pyproject.toml             # Packaging, extras, console script, ruff/pytest config
+├── CHANGELOG.md               # Version history
+├── CONTRIBUTING.md            # Development and contribution guidelines
+├── THIRD_PARTY_NOTICES.md     # Upstream licenses for Work Order templates
+└── LICENSE                    # MIT
 ```
 
 ---
 
-## 🛡️ Safety & Human Gate — In Depth
+## Safety Model
 
-### 1. Environment Scrubbing (`sandbox.py`)
-Builder and Reviewer test commands **always** run with credential-like variables removed:
-`GITHUB_TOKEN`, `GH_TOKEN`, `NPM_TOKEN`, `AWS_*`, `OPENAI_API_KEY`, `SSH_AUTH_SOCK`, `KUBECONFIG`, and any variable matching patterns containing `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, etc.
+### 1. Declared Scope and Work Order Validation
 
-### 2. Sandbox Mode (`--sandbox` or `"sandbox": true` in Work Order)
-- Verification/test commands must match a build/test tool allowlist
-- Shell redirection/pipes/command substitution rejected
-- `HOME`/`TMP`/caches isolated under `workspace/.sandbox/`
-- Sensitive environment assignments refused
-- Allowlist extendable via `--allow-command` or `allowed_commands` in Work Order
+Before any mutation, the Work Order is validated: relative paths only, no `.`/`..` or NUL bytes, no duplicate/conflicting paths, valid branch names, existing template sources, bounded content size (`max_file_size_kb`, default 1024 KiB), no binary content, and protected files refused unless `allow_protected_files: true`. The Builder writes/deletes only declared paths and stages nothing else.
 
-### 3. Git Hook Isolation
-All Builder, Reviewer, Publisher Git invocations pass a private empty `core.hooksPath` and disable `core.fsmonitor` — hooks from a cloned target **cannot run** during checkout, commit, rebase, or push.
+### 2. Environment Scrubbing
 
-### 4. Builder Guarantees
-- Writes only declared relative paths inside target clone
-- Runs declared verification commands
-- Rolls back on failure
-- Commits only after verification passes
-- Refuses protected files (CI workflows, lockfiles, manifests, Dockerfiles) unless `"allow_protected_files": true`
-- Rejects binary files and files above `max_file_size_kb` (default 1024)
-- Emits full `git format-patch` file and build report
+Builder and Reviewer commands **always** run with credential-like variables removed — even without `--sandbox`: exact names such as `GITHUB_TOKEN`, `GH_TOKEN`, `NPM_TOKEN`, `PYPI_TOKEN`, `AWS_*`, `AZURE_CLIENT_SECRET`, `OPENAI_API_KEY`, `HF_TOKEN`, `SSH_AUTH_SOCK`, `KUBECONFIG`, `NETRC`, and any variable matching sensitive patterns (`TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `API_KEY`, `PRIVATE_KEY`, `ACCESS_KEY`, `AUTH`, `SESSION_TOKEN`).
 
-### 5. Reviewer Guarantees
-- Scans **full contents** of every changed file (not just diff hunks) for secrets and risky patterns
-- Checks scope/metadata
-- Runs verification commands (all Work Order commands when invoked through Orchestrator)
-- Records relevant lessons and any stored PR feedback
-- Returns `APPROVE` or `REQUEST_CHANGES` (exit code `2`)
+### 3. Sandbox Mode
 
-### 6. Orchestrator Guarantees
-- Enforces pipeline state machine
-- Holds per-target lock (`workspace/.locks/<name>.lock`) — concurrent runs cannot collide
-- Supports `resume`/`retry` from last good stage
-- Writes HTML reports and dashboard
-- **Always stops at `awaiting_human_approval`** — never pushes or opens PRs
+`--sandbox` or `"sandbox": true`:
 
-### 7. Publisher Gates (ALL must pass)
-1. `--approved` passed
-2. If trust anchor(s) configured (`--workorder-pubkey` / `--workorder-ed25519-pubkey` or the env vars): Work Order has valid ML-DSA (and Ed25519 for hybrid v2) signature(s) from a trusted key over current Work Order + `from` templates; otherwise **fail closed before push**
-3. Pipeline status = `awaiting_human_approval` (if `published`, returns `already_published`)
-4. Review verdict = `APPROVE` with `blocking_count == 0`, and the review report is bound to the current revision: `head_commit` == current `HEAD`, `base_commit` == local base, and `workorder_sha256` == current Work Order digest. Missing binding, changed code, edited Work Order, or a rebase invalidates approval
-5. Clean working tree, on Work Order branch, branch has commits ahead of base
-6. After `git fetch origin <base>`, upstream base not advanced. If it advanced and `--auto-rebase` is passed, the branch is rebased and publication then aborts with a stale-approval error — re-run `review`, then publish again (never pushes an unreviewed revision)
-7. Commit-bound approval is re-checked immediately before push; the push uses `--force-with-lease`
-8. Existing PRs for same head branch checked: open PR reused/updated via `gh pr edit`; merged/closed PR → refusal to avoid duplicates
-9. Fork confirmed as actual fork of target upstream before pushing
+- Commands are split on unquoted `&&`; each executable must be on the allowlist (extend with `--allow-command` or Work Order `allowed_commands`).
+- Shell redirection, pipes, command substitution, background `&`, `;`, and newlines are rejected; sensitive environment assignments are refused.
+- `HOME`/`USERPROFILE`, `TMP`/`TEMP`, XDG and package caches are isolated under `workspace/.sandbox/<name>/`.
 
-### 8. Work Order Validation (before ANY mutation)
-Rejects: absolute paths, `..` traversal, duplicate/conflicting paths, invalid branch names, missing template sources, binary/oversized contents, protected files without permission, malformed commands, invalid sandbox/container/PR metadata.
+> **Sandbox mode is defense-in-depth, not a container or VM.** Commands still run as the current OS user and network is not blocked. Use `--container-sandbox` or a dedicated low-privilege account/VM for adversarial repositories.
 
-### 9. Collective Memory
-- Classifies lessons by category
-- Infers languages from text and paths
-- Supports keyword/category/language/repo search
-- Injects highest-scoring relevant lessons into blueprints, review reports, drafts, context packs
+### 4. Container Sandbox
 
-### 10. Doctor & Status
-- **Doctor**: Python, git, gh, gh auth, graphify, optional container engine, workspace, memory, Work Order validity, backend-aware quick PQC self-test
-- **Status**: Summarizes pipeline/build/review/PR/PQC state + next action per target; optional `--watch` refresh and HTML `--dashboard`
+`--container-sandbox` (or Work Order `"container_sandbox": true`) runs verification/test commands in Docker or Podman (`--container-engine auto|docker|podman`, image default `python:3.12-slim`) with `--rm --network=none`, the repo bind-mounted read-write at `/work`, `--tmpfs /tmp`, `HOME=/tmp`, `TMPDIR=/tmp`, `CI=true`, and `--user uid:gid` on POSIX. The engine is resolved before any mutation, so a missing engine fails closed. The image must already contain the project toolchain; this is still not a VM.
 
-### 11. Post-Quantum Cryptography (PQC)
-Scans for quantum-vulnerable schemes, emits ordered migration plan, generates buildable migration Work Order + scaffold, provides real key/address/sign/verify/encrypt/decrypt operations over optional native backends (`pqcrypto`, `oqs`) with pure-Python reference fallback. Work Orders can be ML-DSA signed and verified fail-closed by Builder/Publisher when trust anchor configured. Reference primitives are dependency-free code (not constant-time, not audited, not NIST-validated) and must not protect real funds. PQC findings are advisory artifacts and never bypass Builder, Reviewer, or human approval gates.
+### 5. Git Hook Isolation
 
-### 12. Focus Mode
-`focus <target>` (persisted in `workspace/focus.json`) makes `loop` skip Scout and process only that one project. Each sweep re-runs Architect and launches full pipeline if `workorders/<name>/workorder.json` exists, otherwise stops at `awaiting_builder_work_order`. Targets: GitHub URL, `owner/repo`, or existing workspace target name. `loop --only <target>` overrides for one sweep, `loop --no-focus` ignores saved focus. Focus bypasses normal archived/size/known-repo and `--max-targets` discovery filters but **never bypasses human approval gate**.
+All Builder, Reviewer, and Publisher Git invocations pass a private empty `core.hooksPath` (inside `.git`) and `core.fsmonitor=false`, so hooks or fsmonitor commands from a cloned target **cannot run** during checkout, commit, rebase, or push.
+
+### 6. Builder Rollback and Fail-Closed Verification
+
+Verification failure aborts before commit and rolls back new/untracked files and tracked modifications (report status `failed` or `failed_verification`, exit `1`). Commits happen only after verification passes; the full patch and build report are emitted.
+
+### 7. Reviewer Gate
+
+Critical/high findings block approval. Secrets, sensitive files, `eval`/shell-injection patterns, disabled TLS verification, and failing test commands are blocking. The Reviewer scans full contents of changed files (up to 512 KiB, skipping binaries), not just added hunks, so pre-existing secrets in touched files are caught. The Reviewer is a heuristic scanner + configured tests — **not a proof of correctness or security**.
+
+### 8. Orchestrator Human Gate and Locks
+
+The Orchestrator enforces the validated state machine (`running` → `awaiting_human_approval`, `changes_requested`, `build_failed`, `review_failed`, `analyze_failed`, `awaiting_builder_work_order`, `published`), holds a per-target lock (`workspace/.locks/<name>.lock`) so concurrent runs cannot collide, supports resume/retry from the last good stage, writes state/reports/dashboard and notifications, and **always stops at `awaiting_human_approval`** — it has no code path that pushes or opens PRs.
+
+### 9. Publisher Gates (All Must Pass)
+
+1. `--approved` is passed.
+2. If trust anchor(s) are configured (`--workorder-pubkey` / `--workorder-ed25519-pubkey`, their env vars, or policy `require_signed_workorders`), the Work Order carries valid ML-DSA (and Ed25519 for v2) signature(s) from trusted key(s) over the current Work Order and `from` templates.
+3. Pipeline status is `awaiting_human_approval` (or `published`, which returns `already_published`).
+4. Review verdict is `APPROVE` with `blocking_count == 0`, and the review report is **commit-bound**: `head_commit` equals current `HEAD`, `base_commit` equals the local base, and `workorder_sha256` matches the current Work Order digest. Missing binding, changed code, edited Work Order, or a rebase invalidates approval.
+5. Working tree is clean, on the Work Order branch, and the branch has commits ahead of base.
+6. After `git fetch origin <base>`, the upstream base has not advanced. If it advanced and `--auto-rebase` is passed, the branch is rebased and publication aborts with a stale-approval error — re-run `review`, then `publish --approved` again (an unreviewed revision is never pushed).
+7. Commit-bound approval is re-checked immediately before push; push uses `--force-with-lease` to the fork remote (never `origin`).
+8. Existing PRs for the same head branch are checked: an open PR is reused/updated via `gh pr edit` (unless `--no-update-existing`); merged/closed PRs cause refusal to avoid duplicates.
+9. An existing fork is confirmed to be an actual fork of the target upstream before pushing.
+10. All build/review/publication reports and optional notifications are emitted.
+
+### 10. Signed Work Orders and PQC Boundaries
+
+Work Order signature enforcement is opt-in via trust anchor or `[pqc]` policy; missing, tampered, wrong-key, wrong-scheme, or downgraded signatures fail closed before mutation/push. Without a trust anchor, signed Work Orders are accepted and reported as `unverified`. PQC scan/plan artifacts and generated Work Orders are advisory drafts and **never bypass** Builder, Reviewer, or human approval gates.
+
+### 11. Focus Mode
+
+`focus <target>` persists one repository in `workspace/focus.json` so `loop` skips Scout and processes it every sweep. `loop --only <target>` is a one-sweep override; `loop --no-focus` ignores saved focus. Focus bypasses normal discovery filters (archived/size/known-repo and `--max-targets`) but **never bypasses any approval gate**.
 
 ---
 
-## 📚 Documentation
+## Notifications and Container Sandbox
 
-| Document | Purpose |
-| :--- | :--- |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Full state machine, component reference, artifacts, safety model, exit codes, extension points |
-| [`docs/PQC.md`](docs/PQC.md) | Complete PQC guide: backends, commands, key files, scanner, planner, Work Order signing, reference toolkit, integrations, production guidance, honest limitations |
-| [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md) | Work Order schema, field reference, execution semantics, signed Work Orders, Builder/Publisher integration, PR feedback loop |
-| [`docs/UPGRADE.md`](docs/UPGRADE.md) | Version upgrade guide and migration notes |
+### Notifications
 
----
+Set `CLOUD_CIVILIZATION_NOTIFY_WEBHOOK` for a JSON POST, and/or `CLOUD_CIVILIZATION_TELEGRAM_BOT_TOKEN` + `CLOUD_CIVILIZATION_TELEGRAM_CHAT_ID` for a short Telegram message. Events fire on terminal `orchestrate` outcomes and on `publish`. With no variables configured, notifications are a no-op; delivery failures are logged and never fatal.
 
-## ❓ FAQ
+### Container Flags
 
-**Q: Does this replace human developers?**  
-A: No. It automates the *mechanical* parts (scouting, cloning, scanning, applying declared changes, running tests, creating PRs). The *judgment* — what to fix and how — comes from a human or an agent writing the Work Order.
+```bash
+--container-sandbox                    # also "container_sandbox": true in the Work Order
+--container-engine auto|docker|podman  # or CLOUD_CIVILIZATION_CONTAINER_ENGINE
+--container-image python:3.12-slim     # or "container_image" in the Work Order
+```
 
-**Q: Can I use this without GitHub?**  
-A: Currently GitHub-specific (`gh` CLI, GitHub API). The core pipeline (Builder, Reviewer, Orchestrator) is Git-agnostic and could be adapted.
-
-**Q: Is the PQC reference implementation safe for production?**  
-A: **No.** See [Limitations (Honest & Complete)](#limitations-honest-complete). Use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) or vendor HSM/KMS with PQC support.
-
-**Q: How does this differ from Dependabot / Renovate / GitHub Actions?**  
-A: Those automate *dependency updates*. Cloud Civilization automates *arbitrary code repairs* declared in a Work Order, with full audit trail, sandboxing, and human gate.
-
-**Q: Can I run multiple pipelines in parallel?**  
-A: Per-target locks prevent concurrent runs on the same target. Distinct targets share one workspace and global memory. For true isolation, use separate workspaces (`--workspace` or `CLOUD_CIVILIZATION_WORKSPACE`).
-
-**Q: What if the Reviewer misses something?**  
-A: The Reviewer is a heuristic scanner + configured tests. It is not a proof of correctness. Human review of the PR remains essential — that's why the human gate exists.
-
-**Q: How do I contribute a new PQC scheme?**  
-A: Extend `_RULES`, the file/context detectors, `SCHEME_TO_REPLACEMENT`, `DEFAULT_PRIORITY`, `QUANTUM_BROKEN` (and `_CBOM_SCHEME_META` for CBOM) in `civilization/pqc.py`; add address versions/schemes in `civilization/pqcrypto.py` and backend adapters in `civilization/pqc_backend.py`. Keep the reference/not-audited labeling in docs and scaffolds.
+Available on `build`, `review`, `orchestrate`, and `resume`/`retry`.
 
 ---
 
-## ⚠️ Limitations (Honest & Complete)
+## Testing and CI
+
+### Local Checks
+
+```bash
+python -m pip install -e ".[dev]"
+ruff check .
+pytest -q
+python -m civilization doccheck
+```
+
+The suite contains 324 tests at v0.9.0, including unit tests and end-to-end tests built on synthetic local Git repositories. Tests needing optional packages use `pytest.importorskip` or `skipif` and skip automatically.
+
+To simulate dependency-free CI locally, use a clean virtual environment with only `.[dev]` installed (no `pqcrypto`, `cryptography`, or `oqs`); the full suite must pass there. `ruff` uses line length 120 and rules `E`, `F`, `I`, `W`, `B`.
+
+### GitHub Actions CI
+
+| Job | Runner matrix | Installs | Runs |
+| :--- | :--- | :--- | :--- |
+| `test` | Ubuntu + Windows × Python 3.10, 3.12 | `pip install -e ".[dev]"` only | `ruff check .`, `python -m civilization doccheck`, `pytest -q` |
+| `native-pqc` | Ubuntu + Windows × Python 3.12 | `pip install -e ".[dev,pqc,crypto]"` | asserts default backend is native (`pqcrypto` or `oqs`), runs ACVP KAT + differential + backend + hardening tests, runs `pqc selftest --backend auto --json` |
+
+The default test job stays dependency-free by design. `tests/test_pqc_acvp.py` + `tests/vectors/acvp_kat.json` are regression checks over a small NIST FIPS 203/204 KAT subset, not ACVP/CAVP validation. `oqs` is not installed in CI; its adapter is covered with a fake module in tests.
+
+### Release Workflow
+
+The `Release` workflow runs on `v*` tag pushes or manual `workflow_dispatch` with an existing tag:
+
+1. **Verify tagged commit** — install `pytest` and `ruff`, run lint, `doccheck`, and `pytest -q`.
+2. **Build and smoke-test distributions** — check tag/version equality, build wheel + sdist, run `twine check`, and install/test each artifact in clean virtual environments (including console script and `python -m civilization --help`).
+3. **Build provenance attestation** — GitHub artifact attestation for built distributions.
+4. **Publish to PyPI** — `pypi` environment; uses the `PYPI_API_TOKEN` secret when configured (with `skip-existing`) or PyPI Trusted Publishing (OIDC).
+5. **Create GitHub release** — attaches wheel and sdist (independent of PyPI job success) with generated notes.
+
+---
+
+## Limitations (Honest and Complete)
 
 | Area | Limitation |
 | :--- | :--- |
-| **Reviewer** | Static heuristic scanner + configured test commands. Not a proof of correctness/security. Human PR review remains essential. |
-| **Sandbox** | Defense-in-depth, NOT a container/VM. Commands run as current OS user, network not blocked. Buggy/malicious build script can still modify accessible files. Use `--container-sandbox` or dedicated low-privilege OS account/VM for adversarial repos. |
-| **Container Sandbox** | Still not a VM. Runs `--network=none` with isolated `HOME`/`/tmp`, but repo bind-mounted read-write at `/work`. Image must include toolchain. `--user` only on POSIX. All commands share container network namespace. |
-| **Architect Scan** | Heuristic (regex-based TODO/stub/empty-body detection). Graph signals used when `graphify` available. |
-| **Repair Authorship** | Deterministic package does NOT author repairs. Agent/human must produce Work Order; repair quality depends on that Work Order. |
-| **Test Auto-Detection** | Best-effort. Pass `--test-command` explicitly (Orchestrator forwards all Work Order commands) for reliable verification. |
-| **Pipeline Scope** | Single-target, single-branch. Per-target locks prevent concurrent runs on same target; distinct targets share workspace and global memory. Workspace artifacts and clones are local and git-ignored. |
-| **PQC Reference** | `civilization/pqcrypto.py` is pure Python for auditability, tests, scaffolding: **not constant-time, not independently audited, not FIPS/ACVP-certified (a small ACVP KAT vector subset is regression testing only). Do not use for real funds.** Optional native backends (`pqcrypto`/PQClean, `oqs`/liboqs) installable via `pip install -e ".[pqc]"`; default tests stay dependency-free and a separate `native-pqc` CI job exercises native/differential tests. Native backends not FIPS-validated merely by being installed. `pq-ots` single-use reference-only. `reference-dem` reference construction, not standardized AEAD. Bound PQC policy in `.civilization.toml [pqc]`; opt-in encrypted key files (v2). `hybrid-kem-v2` + envelope v2, hybrid ML-DSA+Ed25519 Work Order signatures and hedged signing are available. Production systems must use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) or vendor HSM/KMS with PQC support. |
-| **PQC Scanner** | Heuristic line regexes plus file/context detectors for dependency manifests, SSH/TLS/JWT configuration and obsolete draft names. Skips binaries and common build/vendor dirs. Can miss custom/obfuscated/compiled crypto while flagging docs/comments; manifest matching is name-based inventory, not a version/vulnerability audit. CBOM/SARIF outputs inherit these limits. Treat as starting inventory, not complete cryptographic audit. |
+| **Reviewer** | Static heuristic scanner plus configured test commands. Not a proof of correctness or security; human PR review remains essential. |
+| **Sandbox** | Defense-in-depth, NOT a container or VM. Commands run as the current OS user and network is not blocked. Buggy or malicious build scripts can still modify accessible files. Use `--container-sandbox` or a dedicated low-privilege account/VM for adversarial repositories. |
+| **Container Sandbox** | Still not a VM. Runs with `--network=none`, isolated `HOME` and `/tmp`, but repo is bind-mounted read-write at `/work`. Image must include the toolchain. `--user` only on POSIX. All commands share the container network namespace. Engine must be installed or runs fail closed. |
+| **Architect Scan** | Heuristic (regex-based TODO/stub/empty-body detection); graph signals used only when `graphify` is available. |
+| **Repair Authorship** | The deterministic package does NOT author repairs. An agent or human must produce the Work Order; repair quality depends on that Work Order. |
+| **Test Auto-Detection** | Best-effort. Pass `--test-command` explicitly (Orchestrator forwards Work Order commands) for reliable verification. |
+| **Pipeline Scope** | Single-target, single-branch. Per-target locks prevent concurrent runs on the same target; distinct targets share a workspace and global memory. Workspace artifacts and clones are local and git-ignored. |
+| **PQC Reference** | `civilization/pqcrypto.py` is pure Python for auditability, tests, scaffolding, and dependency-free demos: **not constant-time, not independently audited, not FIPS/ACVP certified (the small ACVP KAT subset is regression testing only). Do not use for real funds.** Optional native backends (`pqcrypto`/PQClean, `oqs`/liboqs) are not FIPS-validated merely by being installed. `pq-ots` is single-use and reference-only; `reference-dem` is a reference construction, not standardized AEAD. Encrypted v2 key files and Ed25519 keys require optional `cryptography`; ACL/DPAPI helpers and zeroization are best-effort, not HSM/KMS. `hybrid-kem-v2`, envelope v2, hybrid ML-DSA + Ed25519 Work Order signatures, and hedged signing are available but remain subject to the same honest limits. Production systems must use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) or vendor HSM/KMS with PQC support. |
+| **PQC Scanner** | Heuristic line regexes plus file/context detectors for dependency manifests, SSH/TLS/JWT configuration, and obsolete draft names. Skips binaries and common build/vendor directories. Can miss custom, obfuscated, or compiled crypto while flagging docs/comments; manifest matching is name-based inventory, not a version/vulnerability audit. CBOM/SARIF outputs inherit these limits. Treat it as a starting inventory, not a complete cryptographic audit. |
 | **PQC Bench** | `pqc bench` measures wall-clock Python timings only. Results are noisy, are not a side-channel or constant-time evaluation, and do not predict native library or production throughput. |
-| **Focus Mode** | Pins `loop` to one repository at a time. Run separate workspaces (or `--only` / `focus --clear`) to process multiple repos. Focused target reprocessed on every sweep by design. |
-| **Container Tests** | Run only if Docker/Podman installed; `doctor` warns and container runs fail closed otherwise. |
-| **Memory** | `memory/` in this repo is a snapshot from reference deployment; not a hosted service/shared database. Use `CLOUD_CIVILIZATION_MEMORY_DIR` for separate ledger. |
-| **Auto-Rebase** | Updates branch after review report produced; re-running Reviewer before publishing recommended when rebase non-trivial. |
+| **PQC Signatures** | Work Order signature enforcement is opt-in via trust anchor or policy; without one, signatures are reported as `unverified`. Signing never bypasses Builder, Reviewer, or approval gates. |
+| **Optional Dependencies** | Native backend, differential, encrypted-key, and Ed25519 tests are skipped when optional extras are missing; the default CI job is deliberately dependency-free. |
+| **Focus Mode** | Pins `loop` to one repository at a time. Run separate workspaces (or use `--only` / `focus --clear`) to process multiple repositories. The focused target is reprocessed on every sweep by design. |
+| **Memory** | `memory/` in this repository is a snapshot from the reference deployment, not a hosted service or shared database. Use `CLOUD_CIVILIZATION_MEMORY_DIR` for a separate ledger. |
+| **Auto-Rebase** | Updates the branch after a review report was produced; because approval is commit-bound, publication then requires a fresh `review` before publishing. |
 
 ---
 
-## 🏃 Reference Deployment & Scheduled Autonomy
+## FAQ
 
-The repository includes Work Orders, collective memory snapshot, and lessons from the reference deployment that produced the PRs listed above.
+**Does this replace human developers?**
+No. It automates the mechanical parts (scouting, cloning, scanning, applying declared changes, running tests, creating PRs). The judgment — what to fix and how — comes from a human or agent writing the Work Order, and a human approves publication.
+
+**Do I need an LLM to use the CLI?**
+No. The package is deterministic and has no runtime LLM dependency. An external agent or human can consume the Completion Blueprint and context pack to author Work Orders.
+
+**Can I use this without GitHub?**
+Offline commands (`demo`, `pqc`, `workorder lint`, `doccheck`, `config show`) work without GitHub. `scout`, GitHub-backed `analyze`/`loop`, `publish`, and `feedback` require the GitHub CLI (`gh`) and authentication. Builder/Reviewer/Orchestrator are Git-based and could be adapted to other forges.
+
+**Which Python versions and platforms are supported?**
+Python 3.10+; CI covers Ubuntu and Windows on Python 3.10 and 3.12. Pure-Python components work cross-platform; container `--user`, POSIX `0600` key permissions, and ACL/DPAPI hardening helpers are platform-specific or best-effort.
+
+**Is the PQC reference implementation safe for production?**
+**No.** See [Limitations (Honest and Complete)](#limitations-honest-and-complete). Use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) or a vendor HSM/KMS with PQC support.
+
+**How do I install native PQC backends or enable encrypted keys?**
+Install the optional extras (`pip install "cloud-civilization[pqc,crypto]"` or `pip install -e ".[pqc,crypto]"`). Native backends (`pqcrypto`/`oqs`) enable faster PQC operations; `cryptography` enables AES-256-GCM envelopes, Ed25519 keys, and encrypted v2 key files. Encrypted key generation/loading reads `CLOUD_CIVILIZATION_KEY_PASSPHRASE`.
+
+**How do I enforce signed Work Orders?**
+Generate an ML-DSA key (and optionally an Ed25519 key for hybrid v2), sign with `pqc sign-workorder` or `pqc draft --sign-key [--ed25519-key]`, then pass `--workorder-pubkey` (and `--workorder-ed25519-pubkey`) or set the matching env vars on `build`, `orchestrate`, `resume`/`retry`, and `publish`. Alternatively set `[pqc] require_signed_workorders = true` in `.civilization.toml`.
+
+**How do I gate PQC findings in CI?**
+Run `pqc scan <path> --sarif results.sarif --cbom cbom.json --fail-on high --json`; it exits `1` when findings meet or exceed the threshold while still writing the outputs.
+
+**How does this differ from Dependabot / Renovate / GitHub Actions?**
+Those automate dependency updates. Cloud Civilization automates arbitrary code repairs declared in a Work Order, with full audit trail, sandboxing, review, and a human gate.
+
+**Can I run multiple pipelines in parallel?**
+Per-target locks prevent concurrent runs on the same target. Distinct targets can share one workspace and global memory; use separate workspaces (`--workspace` or `CLOUD_CIVILIZATION_WORKSPACE`) for full isolation.
+
+**What if the Reviewer misses something?**
+The Reviewer is a heuristic scanner plus configured tests, not a proof of correctness. Human review of the PR remains essential — that is why the human gate exists.
+
+**How do I contribute a new PQC scheme or scanner rule?**
+Extend `_RULES`, the file/context detectors, `SCHEME_TO_REPLACEMENT`, `DEFAULT_PRIORITY`, `QUANTUM_BROKEN`, `_CBOM_SCHEME_META`, and `_migration_example` in `civilization/pqc.py`; add address versions/schemes in `civilization/pqcrypto.py` and backend adapters in `civilization/pqc_backend.py`. Keep the reference/not-audited labeling in docs and scaffolds.
+
+---
+
+## Reference Deployment and Scheduled Autonomy
+
+The repository includes the reference deployment's Work Orders, collective memory snapshot, and lessons that produced the PRs listed under [Proven Results](#proven-results).
 
 In that deployment, an OpenCode automation ran daily:
+
 ```bash
 python -m civilization loop --limit 10 --max-targets 1
 ```
 
-This is **optional** and not required to use the CLI. To pin autonomy to one project:
+This is optional and not required to use the CLI. To pin autonomy to one project:
+
 ```bash
 python -m civilization focus <target>
 # Schedule: python -m civilization loop
 ```
 
-Targets without a Work Order stop at `awaiting_builder_work_order` for a Builder agent or human to pick up.
+Targets without a Work Order stop at `awaiting_builder_work_order` for a Builder agent or human to pick up. Scheduling is external (cron, Task Scheduler, or an agent automation); notifications and `status --watch` let you monitor sweeps without polling.
 
 ---
 
-## 🤝 Contributing
+## Contributing
 
-1. **Install dev dependencies:** `python -m pip install -e ".[dev]"`
-2. **Run checks:** `ruff check .` and `pytest -q` before opening a PR
-3. **Work Orders:** Keep minimal, reproducible, free of secrets or unrelated refactors
-4. **Schema changes:** Update `docs/WORK_ORDER.md` if you change the Work Order schema, and add tests for behavior changes
-5. **Documentation:** Update relevant docs in `docs/` for any user-facing changes
-6. **Changelog:** Add entry to `CHANGELOG.md` under "Unreleased" section
+1. **Install dev dependencies:** `python -m pip install -e ".[dev]"` (keep `dependencies = []` in `pyproject.toml`).
+2. **Run checks:** `ruff check .`, `pytest -q`, and `python -m civilization doccheck` before opening a PR. The test suite must pass without optional packages installed.
+3. **Tests:** add tests for every behavior change, bug fix, and new CLI command; CLI tests should assert exit codes and JSON shapes.
+4. **Work Orders:** keep them minimal, reproducible, and free of secrets or unrelated refactors; templates live next to `workorder.json`.
+5. **Schema changes:** update [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md) if you change the Work Order schema, and keep backward-compatible entry points (`agents/`, `core/`) working.
+6. **Documentation:** update relevant docs in `docs/` and add a `CHANGELOG.md` entry under "Unreleased".
+7. **Honesty:** keep PQC reference wording accurate (not constant-time, not audited, not ACVP-certified, not for real funds).
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md) for detailed guidelines.
 
 ---
 
-## 📄 License
+## Documentation
+
+| Document | Purpose |
+| :--- | :--- |
+| [`README.md`](README.md) | Overview, quick start, workflow guide, command reference, honest limitations |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Full state machine, component map, workspace artifacts, safety model, exit codes, extension points |
+| [`docs/PQC.md`](docs/PQC.md) | PQC guide: backends, policy, key files, addresses, signatures, envelopes, scanner, CBOM/SARIF, planner, signing, reference toolkit, production guidance, honest limitations |
+| [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md) | Work Order schema, field reference, validation errors, execution semantics, signing, PR feedback loop |
+| [`docs/UPGRADE.md`](docs/UPGRADE.md) | Version upgrade guide and migration notes |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release history (Keep a Changelog) |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Development setup, guidelines, tests, documentation rules |
+| [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) | Upstream licenses for Work Order templates |
+| [Security model and limitations](#limitations-honest-and-complete) | This README's safety-model and honest-limitations sections |
+
+---
+
+## License
 
 Cloud Civilization is released under the **[MIT License](LICENSE)**.
 
@@ -862,7 +1210,7 @@ Work Orders may include source or test templates derived from upstream repositor
 
 ---
 
-## 🔗 Links
+## Links
 
 | Resource | Link |
 | :--- | :--- |
@@ -871,9 +1219,10 @@ Work Orders may include source or test templates derived from upstream repositor
 | **Pull Requests** | https://github.com/rahimira2/cloud-civilization/pulls |
 | **Actions (CI)** | https://github.com/rahimira2/cloud-civilization/actions |
 | **Releases** | https://github.com/rahimira2/cloud-civilization/releases |
-| **PyPI** | [cloud-civilization](https://pypi.org/project/cloud-civilization/) — published on `v*` tags via [Trusted Publishing](.github/workflows/release.yml) or the `PYPI_API_TOKEN` repository secret |
-| **Changelog** | [CHANGELOG.md](CHANGELOG.md) |
-| **Contributing** | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| **v0.9.0 Release** | https://github.com/rahimira2/cloud-civilization/releases/tag/v0.9.0 |
+| **PyPI** | [cloud-civilization](https://pypi.org/project/cloud-civilization/) — v0.9.0 published on `v*` tags via the `Release` workflow (`PYPI_API_TOKEN` or Trusted Publishing) |
+| **Changelog** | [`CHANGELOG.md`](CHANGELOG.md) |
+| **Contributing** | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
 
 ---
 
