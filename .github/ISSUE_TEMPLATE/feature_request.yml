@@ -1,0 +1,44 @@
+name: Feature request
+description: Suggest a new capability, scanner rule, integration, or improvement.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case
+      description: What are you trying to accomplish, and why is the current behavior insufficient?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the CLI, config, Work Order, or documentation change you would like.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CLI / configuration
+        - Pipeline / human gates
+        - Sandbox / container sandbox
+        - PQC toolkit
+        - Documentation / examples
+        - CI / release / security
+    validations:
+      required: true
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Project constraints
+      options:
+        - label: This keeps `dependencies = []` and keeps optional extras optional.
+        - label: This does not bypass Builder, Reviewer, or human approval gates.
+        - label: This keeps PQC security claims honest (reference toolkit is not audited/constant-time/certified).

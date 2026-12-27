@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Community and security docs**: `SECURITY.md`, `CODE_OF_CONDUCT.md`, `ROADMAP.md`,
+  `docs/COMPARISON.md`, `docs/COMPATIBILITY.md`, Persian overview in `docs/fa/README.md`,
+  issue forms, and a pull request template under `.github/`.
+- **GitHub Action and examples**: composite `action.yml` for PQC scanning with CBOM/SARIF
+  outputs and severity gating; example Work Order and workflows under `examples/`.
+- **Hardened automation**: SHA-pinned GitHub Actions, least-privilege workflow permissions,
+  expanded 3-OS x 4-Python CI matrix, pytest coverage upload, a real Docker container-sandbox
+  CI job (`tests/test_container_integration.py`), Release SBOM (`anchore/sbom-action`),
+  Dependabot, CodeQL, OpenSSF Scorecard, scheduled `pip-audit`, and git-cliff configuration.
+- **Demo asset**: [`docs/assets/demo.svg`](docs/assets/demo.svg) illustration of the offline demo.
+- **CLI ergonomics**: `version`/`--version`, `init` (validated starter `.civilization.toml`),
+  `explain <target>` (state/artifacts/Work Order/lock/PQC summary and suggested commands),
+  `doctor --fix` (safe repairs only), `workorder new|diff|schema` plus
+  [`schema/workorder.schema.json`](schema/workorder.schema.json), dependency-free
+  `completion bash|zsh|powershell`, `status --prometheus` metrics and `summary` counts,
+  `loop --parallel N` (1-16; deterministic `selected` order, per-target locks, serialized
+  memory writes), extended `detect_test_command` ecosystems, and stable `error_code` in JSON
+  error payloads (additive to `error_type`).
+- **Extensibility**: entry-point plugin groups `civilization.reviewer_rules` and
+  `civilization.pqc_scanner_rules` (`civilization/plugins.py`) let third-party packages add
+  Reviewer/Scanner rules; malformed plugins are skipped with warnings.
+- **Dev tooling extras**: optional `completion` extra (argcomplete) and dev tools `coverage` and
+  `hypothesis`; the core package keeps zero mandatory dependencies.
+
 ## [0.9.0] - 2026-12-26
 
 Post-quantum cryptography hardening: fail-closed policy, encrypted keys, hybrid v2 operations and

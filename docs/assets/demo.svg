@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="420" viewBox="0 0 880 420" role="img" aria-labelledby="title desc">
+  <title id="title">Cloud Civilization safe local demo</title>
+  <desc id="desc">A terminal window showing the offline demo running Builder, Reviewer and writing an HTML report without pushing.</desc>
+  <rect width="880" height="420" rx="14" fill="#0f172a"/>
+  <rect x="24" y="24" width="832" height="372" rx="10" fill="#111827" stroke="#334155"/>
+  <circle cx="52" cy="50" r="6" fill="#f87171"/>
+  <circle cx="72" cy="50" r="6" fill="#fbbf24"/>
+  <circle cx="92" cy="50" r="6" fill="#34d399"/>
+  <text x="452" y="55" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="13" fill="#94a3b8">civilization demo --workspace /tmp/civilization-demo</text>
+  <text x="52" y="104" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="15" fill="#e2e8f0">[DEMO] creating synthetic repository (no remote, no push)</text>
+  <text x="52" y="134" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="15" fill="#93c5fd">[BUILDER] applying Work Order -&gt; branch civilization/demo</text>
+  <text x="52" y="164" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="15" fill="#86efac">[BUILDER] verification passed (sandbox allowlist)</text>
+  <text x="52" y="194" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="15" fill="#c4b5fd">[REVIEWER] diff + full-file scan + tests</text>
+  <text x="52" y="224" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="15" fill="#fde68a">[REVIEWER] VERDICT: APPROVE (0 blocking findings)</text>
+  <text x="52" y="254" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="15" fill="#67e8f9">[REPORT] demo-target-report.html written</text>
+  <text x="52" y="300" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="15" fill="#fca5a5">HUMAN GATE: nothing was pushed; review artifacts before publishing</text>
+  <text x="52" y="344" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="13" fill="#64748b">Dependency-free core | Python 3.10+ | Builder + Reviewer + HTML report</text>
+</svg>

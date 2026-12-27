@@ -1,0 +1,16 @@
+{
+  "repo_name": "example",
+  "target_repo": "https://github.com/owner/example",
+  "branch": "civilization/add-notes",
+  "commit_message": "Add Cloud Civilization notes\n\n- Add a short note file\n- Verify the repository stays healthy",
+  "files": [
+    {
+      "path": "CIVILIZATION_NOTES.md",
+      "from": "CIVILIZATION_NOTES.md"
+    }
+  ],
+  "commands": [
+    "python -c \"print('verification ok')\""
+  ],
+  "command_timeout": 120
+}

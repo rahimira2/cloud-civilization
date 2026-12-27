@@ -8,9 +8,11 @@ import sys
 from pathlib import Path
 
 from . import (
+    __version__,
     architect,
     builder,
     cleanup,
+    completion,
     config,
     demo,
     doctor,
@@ -117,8 +119,35 @@ def build_parser() -> argparse.ArgumentParser:
         prog="civilization",
         description="Cloud Civilization: a human-gated autonomous repair pipeline for GitHub repositories.",
     )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"civilization {__version__}",
+    )
     _add_common_flags(parser)
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("version", help="Print the Cloud Civilization package version")
+    _add_common_flags(p, suppress=True)
+
+    p = sub.add_parser("init", help="Create a starter .civilization.toml and workspace directories")
+    _add_common_flags(p, suppress=True)
+    p.add_argument(
+        "directory",
+        nargs="?",
+        default=".",
+        help="Project directory to initialize (default: current directory)",
+    )
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite an existing .civilization.toml",
+    )
+
+    p = sub.add_parser("completion", help="Generate shell completion scripts (bash, zsh, powershell)")
+    _add_common_flags(p, suppress=True)
+    p.add_argument("shell", choices=completion.SHELLS, help="Target shell")
+    p.add_argument("--output", help="Write the completion script to this file instead of stdout")
 
     p = sub.add_parser("scout", help="Search GitHub for ripe repositories")
     _add_common_flags(p, suppress=True)
@@ -424,6 +453,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-focus",
         action="store_true",
         help="Ignore the saved project focus and run a normal Scout sweep",
+    )
+    p.add_argument(
+        "--parallel",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Process up to N fresh candidates concurrently (1-16; default: 1)",
     )
 
     p = sub.add_parser("focus", help="Restrict autonomous loop sweeps to one specific project")
@@ -733,6 +769,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("doctor", help="Check the local toolchain, authentication, and workspace")
     _add_common_flags(p, suppress=True)
+    p.add_argument(
+        "--fix",
+        action="store_true",
+        help="Apply safe fixes (create workspace/memory directories, initialize missing memory)",
+    )
+
+    p = sub.add_parser("explain", help="Explain the current state and next steps for one target")
+    _add_common_flags(p, suppress=True)
+    p.add_argument("target", help="Workspace target name to explain")
 
     p = sub.add_parser("status", help="Show pipeline status for all targets")
     _add_common_flags(p, suppress=True)
@@ -750,8 +795,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also write the workspace dashboard.html",
     )
+    p.add_argument(
+        "--prometheus",
+        action="store_true",
+        help="Print Prometheus text exposition metrics instead of the status table",
+    )
 
-    p = sub.add_parser("workorder", help="Lint and validate a Work Order without executing it")
+    p = sub.add_parser("workorder", help="Lint, scaffold, diff, and schema-check Work Orders")
     _add_common_flags(p, suppress=True)
     wo_sub = p.add_subparsers(
         dest="workorder_command", required=True, help="Work Order inspection command"
@@ -764,6 +814,24 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip checking that 'from' template sources exist on disk",
     )
+    wo_new = wo_sub.add_parser("new", help="Create a starter Work Order skeleton")
+    _add_common_flags(wo_new, suppress=True)
+    wo_new.add_argument("repo_name", help="Target repository name (plain directory name)")
+    wo_new.add_argument("--repo-url", help="Upstream GitHub repository URL")
+    wo_new.add_argument("--branch", help="Branch name (default: civilization/draft-<repo>)")
+    wo_new.add_argument("--commit-message", help="Commit message")
+    wo_new.add_argument(
+        "--output",
+        help="Write the skeleton to this path (default: workorders/<repo_name>/workorder.json)",
+    )
+    wo_new.add_argument("--force", action="store_true", help="Overwrite an existing Work Order")
+    wo_diff = wo_sub.add_parser("diff", help="Show field differences between two Work Orders")
+    _add_common_flags(wo_diff, suppress=True)
+    wo_diff.add_argument("workorder_a", help="First Work Order JSON")
+    wo_diff.add_argument("workorder_b", help="Second Work Order JSON")
+    wo_schema = wo_sub.add_parser("schema", help="Print or write the Work Order JSON Schema")
+    _add_common_flags(wo_schema, suppress=True)
+    wo_schema.add_argument("--output", help="Write the schema JSON to this path")
 
     p = sub.add_parser(
         "doccheck", help="Check documentation links, version consistency, and CLI coverage"
@@ -793,6 +861,73 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     return parser
+
+
+def _cmd_version(args, logger: Logger) -> int:
+    import platform
+
+    info = {
+        "status": "ok",
+        "name": "cloud-civilization",
+        "version": __version__,
+        "python": platform.python_version(),
+    }
+    if args.json:
+        emit_json(info)
+    else:
+        print(f"civilization {__version__}")
+    return 0
+
+
+def _cmd_init(args, logger: Logger) -> int:
+    from .common import resolve_workspace
+
+    result = config.init_project(args.directory, force=args.force)
+    workspace_path = resolve_workspace(args.workspace)
+    memory_dir = memory.resolve_memory_dir()
+    try:
+        workspace_path.mkdir(parents=True, exist_ok=True)
+        memory_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise CivilizationError(f"cannot create workspace/memory directories: {exc}") from exc
+    result["workspace"] = _display_path(workspace_path)
+    result["memory_dir"] = _display_path(memory_dir)
+    if args.json:
+        emit_json(result)
+    else:
+        action = "Updated" if result.get("overwritten") else "Created"
+        logger.info(f"{action} config: {result['config_path']}")
+        logger.info(f"Workspace: {result['workspace']}")
+        logger.info(f"Memory dir: {result['memory_dir']}")
+        for step in result.get("next_steps", []):
+            logger.info(f"Next: {step}")
+    return 0
+
+
+def _cmd_completion(args, logger: Logger) -> int:
+    script = completion.generate_completion(args.shell, build_parser())
+    if args.output:
+        out_path = Path(args.output).expanduser().resolve()
+        try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(script, encoding="utf-8", newline="\n")
+        except OSError as exc:
+            raise CivilizationError(f"cannot write completion script: {exc}") from exc
+        if args.json:
+            emit_json(
+                {
+                    "status": "ok",
+                    "action": "completion",
+                    "shell": args.shell,
+                    "output": _display_path(out_path),
+                    "bytes": len(script.encode("utf-8")),
+                }
+            )
+        else:
+            logger.info(f"{args.shell} completion written to {_display_path(out_path)}")
+    else:
+        sys.stdout.write(script)
+    return 0
 
 
 def _cmd_scout(args, logger: Logger) -> int:
@@ -1006,6 +1141,7 @@ def _cmd_loop(args, logger: Logger) -> int:
         use_focus=not args.no_focus,
         workspace=args.workspace,
         logger=logger,
+        parallel=getattr(args, "parallel", 1),
     )
     if args.json:
         emit_json(sweep)
@@ -1416,10 +1552,46 @@ def _cmd_memory(args, logger: Logger) -> int:
 
 
 def _cmd_doctor(args, logger: Logger) -> int:
-    code, report = doctor.run_doctor(workspace=args.workspace, logger=logger)
+    code, report = doctor.run_doctor(
+        workspace=args.workspace, logger=logger, fix=bool(getattr(args, "fix", False))
+    )
     if args.json:
         emit_json(report)
     return code
+
+
+def _cmd_explain(args, logger: Logger) -> int:
+    info = status.explain_target(args.target, workspace=args.workspace)
+    if args.json:
+        emit_json(info)
+        return 0
+    logger.info(f"=== Explain: {info['repo_name']} ===")
+    logger.info(f"Workspace : {info['workspace']}")
+    logger.info(f"Status    : {info['current_status']}")
+    logger.info(f"Next      : {info['next_action']}")
+    logger.info(f"WorkOrder : {info['workorder']['path']} (exists={info['workorder']['exists']}, valid={info['workorder']['valid']})")
+    for error in info["workorder"].get("errors", []):
+        logger.info(f"  ! {error}")
+    lock = info["lock"]
+    logger.info(
+        f"Lock      : present={lock['present']} stale={lock['stale']}"
+        + (f" holder={lock['holder'].get('pid') if isinstance(lock['holder'], dict) else lock['holder']}" if lock["present"] else "")
+    )
+    logger.info(f"Artifacts : present={', '.join(info['artifacts']['present']) or '-'}")
+    if info["artifacts"]["missing"]:
+        logger.info(f"            missing={', '.join(info['artifacts']['missing'])}")
+    pqc_info = info["pqc"]
+    if pqc_info.get("risk"):
+        logger.info(
+            f"PQC       : risk={pqc_info['risk']} findings={pqc_info.get('findings')} "
+            f"schemes={', '.join(pqc_info.get('schemes') or []) or '-'}"
+        )
+    logger.info(f"Summary   : {info['explanation']}")
+    if info["suggested_commands"]:
+        logger.info("Suggested commands:")
+        for command in info["suggested_commands"]:
+            logger.info(f"  $ {command}")
+    return 0
 
 
 def _display_path(path) -> str:
@@ -1429,6 +1601,17 @@ def _display_path(path) -> str:
 
 
 def _cmd_status(args, logger: Logger) -> int:
+    if getattr(args, "prometheus", False):
+        if args.watch:
+            raise CivilizationError("--prometheus cannot be combined with --watch")
+        report_data = status.collect_status(
+            workspace=args.workspace, repo_name=args.repo_name
+        )
+        if args.json:
+            emit_json(report_data)
+        else:
+            sys.stdout.write(status.render_prometheus(report_data))
+        return 0
     if args.watch:
         code, report_data = status.run_watch(
             workspace=args.workspace,
@@ -1453,7 +1636,68 @@ def _cmd_status(args, logger: Logger) -> int:
 def _cmd_workorder(args, logger: Logger) -> int:
     from . import workorder as workorder_module
 
-    if getattr(args, "workorder_command", None) != "lint":
+    command = getattr(args, "workorder_command", None)
+    if command == "new":
+        result = workorder_module.new_work_order(
+            args.repo_name,
+            repo_url=args.repo_url,
+            branch=args.branch,
+            commit_message=args.commit_message,
+            output=args.output,
+            force=args.force,
+        )
+        if args.json:
+            emit_json(result)
+        else:
+            logger.info(f"Work Order skeleton written: {result['path']}")
+            for warning in result.get("warnings", []):
+                logger.info(f"  ! {warning}")
+        return 0
+
+    if command == "diff":
+        result = workorder_module.diff_work_orders(args.workorder_a, args.workorder_b)
+        if args.json:
+            emit_json(result)
+        elif result["equal"]:
+            logger.info(f"Work Orders are identical (digest {result['digest_a'][:12]}).")
+        else:
+            logger.info(f"{result['change_count']} difference(s):")
+            for change in result["changes"]:
+                if change["change"] == "changed":
+                    logger.info(
+                        f"  ~ {change['path']}: {change.get('old')!r} -> {change.get('new')!r}"
+                    )
+                elif change["change"] == "added":
+                    logger.info(f"  + {change['path']}: {change.get('new')!r}")
+                else:
+                    logger.info(f"  - {change['path']}: {change.get('old')!r}")
+            if result["digest_a"] != result["digest_b"]:
+                logger.info(
+                    f"Digest: {result['digest_a'][:12]} -> {result['digest_b'][:12]}"
+                )
+        return 0 if result["equal"] else 1
+
+    if command == "schema":
+        schema = workorder_module.workorder_schema()
+        if args.output:
+            out_path = Path(args.output).expanduser().resolve()
+            write_json(out_path, schema)
+            report = {
+                "status": "ok",
+                "action": "workorder schema",
+                "schema": workorder_module.WORKORDER_SCHEMA_ID,
+                "output": _display_path(out_path),
+                "path": str(out_path),
+            }
+            if args.json:
+                emit_json(report)
+            else:
+                logger.info(f"Work Order JSON Schema written: {report['output']}")
+        else:
+            print(json.dumps(schema, indent=2, ensure_ascii=False))
+        return 0
+
+    if command != "lint":
         logger.error("unknown workorder subcommand")
         return 1
 
@@ -1550,6 +1794,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     prefix = {
+        "version": "VERSION",
+        "init": "INIT",
+        "completion": "COMPLETION",
         "scout": "SCOUT",
         "analyze": "ARCHITECT",
         "build": "BUILDER",
@@ -1566,6 +1813,7 @@ def main(argv: list[str] | None = None) -> int:
         "focus": "FOCUS",
         "memory": "MEMORY",
         "doctor": "DOCTOR",
+        "explain": "EXPLAIN",
         "status": "STATUS",
         "workorder": "WORKORDER",
         "doccheck": "DOCCHECK",
@@ -1583,6 +1831,9 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     handlers = {
+        "version": _cmd_version,
+        "init": _cmd_init,
+        "completion": _cmd_completion,
         "scout": _cmd_scout,
         "analyze": _cmd_analyze,
         "build": _cmd_build,
@@ -1599,6 +1850,7 @@ def main(argv: list[str] | None = None) -> int:
         "focus": _cmd_focus,
         "memory": _cmd_memory,
         "doctor": _cmd_doctor,
+        "explain": _cmd_explain,
         "status": _cmd_status,
         "workorder": _cmd_workorder,
         "doccheck": _cmd_doccheck,
@@ -1607,6 +1859,8 @@ def main(argv: list[str] | None = None) -> int:
         "pqc": _cmd_pqc,
     }
     try:
+        if args.command in ("version", "init", "completion"):
+            return handlers[args.command](args, logger)
         config_data = config.load_config(path=getattr(args, "config_path", None))
         config.apply_cli_defaults(args, config_data)
         if getattr(args, "log_format", None):

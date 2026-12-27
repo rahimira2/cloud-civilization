@@ -99,11 +99,12 @@ _SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
 class ConfigError(CivilizationError):
     """Raised when .civilization.toml is missing, malformed, or unsafe."""
 
-    def __init__(self, message: str, hint: str | None = None):
+    def __init__(self, message: str, hint: str | None = None, *, code: str | None = None):
         super().__init__(
             message,
             hint=hint
             or "Fix the reported keys in .civilization.toml or run 'civilization config show'.",
+            code=code,
         )
 
 
@@ -378,6 +379,94 @@ def redact(value: Any) -> Any:
     if isinstance(value, str) and any(p.search(value) for p in _SECRET_VALUE_PATTERNS):
         return "[REDACTED]"
     return value
+
+
+CONFIG_TEMPLATE = """# Cloud Civilization project configuration (.civilization.toml)
+#
+# Uncomment and edit the settings you need. Missing keys use the documented
+# defaults; unknown keys are rejected. Never store tokens, passwords, or private
+# keys here -- use environment variables or key files instead.
+#
+# workspace = \"workspace\"          # or env: CLOUD_CIVILIZATION_WORKSPACE
+# base = \"auto\"
+# command_timeout = 600
+# test_timeout = 600
+# log_format = \"text\"              # text or json
+#
+# [publish]
+# auto_rebase = false
+# draft = false
+# labels = []
+# reviewers = []
+#
+# [review]
+# sandbox = false
+# container_sandbox = false
+# container_image = \"python:3.12-slim\"
+# container_engine = \"auto\"        # auto, docker, or podman
+#
+# [pqc]
+# require_native_backend = false
+# allowed_backends = []             # e.g. [\"pqcrypto\"]; empty allows all
+# require_signed_workorders = false
+# allow_reference_dem = true
+# allow_pq_ots = true
+"""
+
+
+def render_config_template() -> str:
+    """Return a commented, validated .civilization.toml starter file."""
+    return CONFIG_TEMPLATE
+
+
+def init_project(directory=None, force: bool = False) -> dict[str, Any]:
+    """Create a starter ``.civilization.toml`` in *directory* (default cwd).
+
+    Refuses to overwrite an existing file unless *force* is true. The generated
+    template is validated before writing so it can never contain secrets or
+    invalid keys.
+    """
+    target_dir = Path(directory or ".").expanduser().resolve()
+    if target_dir.exists() and not target_dir.is_dir():
+        raise ConfigError(f"init target is not a directory: {target_dir}")
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ConfigError(f"cannot create {target_dir}: {exc}") from exc
+
+    config_path = target_dir / CONFIG_FILENAME
+    existed = config_path.exists()
+    if existed and not force:
+        raise ConfigError(
+            f"{CONFIG_FILENAME} already exists: {config_path}",
+            hint="Re-run with --force to overwrite the existing file.",
+            code="file_exists",
+        )
+
+    template = render_config_template()
+    parsed = _parse_toml(template)
+    errors = [*_scan_secrets(parsed), *_validate_shape(parsed)]
+    if errors:  # pragma: no cover - guards the bundled template itself
+        raise ConfigError("internal error: bundled config template is invalid: " + "; ".join(errors))
+
+    try:
+        config_path.write_text(template, encoding="utf-8", newline="\n")
+    except OSError as exc:
+        raise ConfigError(f"cannot write {config_path}: {exc}") from exc
+
+    return {
+        "status": "ok",
+        "action": "init",
+        "directory": str(target_dir),
+        "config_path": str(config_path),
+        "config_file": CONFIG_FILENAME,
+        "created": not existed,
+        "overwritten": existed,
+        "next_steps": [
+            f"Edit {CONFIG_FILENAME} to enable project settings (optional).",
+            "Run 'civilization doctor' to verify tools and authentication.",
+        ],
+    }
 
 
 def find_config_path(start=None) -> Path:

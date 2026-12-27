@@ -33,11 +33,17 @@ pytest -q
 python -m civilization doccheck
 ```
 
-CI runs the same checks on Python 3.10 and 3.12 across Linux and Windows with **only** `pytest`
-and `ruff` installed (no `pqcrypto`, `cryptography` or `oqs`). Your change must pass in that
-minimal environment. `doccheck` verifies internal Markdown links, version consistency between
-`pyproject.toml` and `civilization/__init__.py`, and that every top-level CLI command is
-documented.
+The default `test` CI job runs the same checks on Python 3.10, 3.12, 3.13, and 3.14 across
+Ubuntu, Windows, and macOS with **only** the core/dev tools installed (no `pqcrypto`,
+`cryptography` or `oqs`). It runs pytest under `coverage` and uploads a coverage XML report. Your
+change must pass in that minimal environment. `doccheck` verifies internal Markdown links,
+version consistency between `pyproject.toml` and `civilization/__init__.py`, and that every
+top-level CLI command is documented.
+
+Separate jobs cover optional native PQC backends (`.[dev,pqc,crypto]`), and a real Docker
+container sandbox integration test (`tests/test_container_integration.py`, gated by
+`CIVILIZATION_TEST_CONTAINERS=1`). Scheduled workflows run CodeQL, OpenSSF Scorecard, and
+`pip-audit`; Dependabot updates pinned Actions and Python dev dependencies.
 
 To simulate a dependency-free environment locally:
 
@@ -89,7 +95,13 @@ Update the relevant documentation when behavior or interfaces change:
 - [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md) for Work Order schema/execution changes
 - [`docs/PQC.md`](docs/PQC.md) for PQC commands, backends, and limitations
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for modules, state machine, artifacts
-- [`CHANGELOG.md`](CHANGELOG.md) under `## [Unreleased]`
+- [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) for compatibility and deprecation policy
+- [`ROADMAP.md`](ROADMAP.md) and [`CHANGELOG.md`](CHANGELOG.md) under `## [Unreleased]`
+- [`SECURITY.md`](SECURITY.md) for vulnerability reporting and trust boundaries
+- [`action.yml`](action.yml) and [`examples/`](examples/) for Action/workflow examples
+- [`docs/fa/README.md`](docs/fa/README.md) for the Persian overview (keep links and claims in sync)
+
+Follow [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) in all project spaces.
 
 ## Work Orders
 

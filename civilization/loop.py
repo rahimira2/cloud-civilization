@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from . import focus as focus_module
 from . import memory, scout
 from .common import (
     ROOT,
+    CivilizationError,
     Logger,
     now,
     read_json,
@@ -19,6 +22,7 @@ from .common import (
 )
 
 WORKORDERS = ROOT / "workorders"
+MAX_PARALLEL = 16
 
 
 def run_loop(
@@ -31,8 +35,26 @@ def run_loop(
     workspace=None,
     memory_dir=None,
     logger: Logger | None = None,
+    parallel: int = 1,
 ) -> tuple[int, dict]:
-    """Run one sweep and write workspace/last-sweep.json; return (exit_code, sweep)."""
+    """Run one sweep and write workspace/last-sweep.json; return (exit_code, sweep).
+
+    ``parallel`` (1..16) processes up to that many fresh candidates concurrently.
+    Shared collective-memory writes are serialized and each target keeps its own
+    workspace lock (acquired by the Orchestrator subprocess), so concurrent
+    targets cannot corrupt each other's workspace state.
+    """
+    if (
+        not isinstance(parallel, int)
+        or isinstance(parallel, bool)
+        or parallel < 1
+        or parallel > MAX_PARALLEL
+    ):
+        raise CivilizationError(
+            f"parallel must be an integer between 1 and {MAX_PARALLEL}",
+            hint="Use --parallel N with N between 1 and 16.",
+            code="invalid_parallel",
+        )
     workspace = resolve_workspace(workspace)
     logger = logger or Logger(prefix="LOOP")
     workspace.mkdir(parents=True, exist_ok=True)
@@ -102,6 +124,7 @@ def run_loop(
         "query": query if not active_focus else None,
         "focus": focus_module.view(active_focus),
         "candidates_seen": len(candidates),
+        "parallel": parallel,
         "fresh_candidates": [
             {
                 "name": repo.get("fullName"),
@@ -133,10 +156,19 @@ def run_loop(
         env = os.environ.copy()
         env[memory.MEMORY_DIR_ENV] = str(memory.resolve_memory_dir(memory_dir))
 
-    analyzed = 0
-    for repo in fresh:
-        if analyzed >= max_targets:
-            break
+    state_lock = threading.Lock()
+    analyzed_state = {"count": 0}
+
+    def record_event(event_type: str, name: str, detail: str) -> None:
+        with state_lock:
+            data = memory.load(memory_dir)
+            data["events"].append(
+                {"at": now(), "type": event_type, "repo": name, "detail": detail}
+            )
+            data["events"] = data["events"][-200:]
+            memory.save(data, memory_dir)
+
+    def process_candidate(repo: dict) -> dict | None:
         full_name = repo.get("fullName")
         url = repo.get("url")
         name = repo.get("_focus_name") or full_name.replace("/", "-")
@@ -161,26 +193,20 @@ def run_loop(
         blueprint_path = workspace / f"{name}-blueprint.json"
         if result["exit_code"] != 0 or not blueprint_path.exists():
             logger.warn(f"Architect failed for {full_name}: {result['stderr'].strip()[-500:]}")
-            data = memory.load(memory_dir)
-            data["events"].append(
-                {"at": now(), "type": "architect_failed", "repo": name, "detail": full_name}
-            )
-            data["events"] = data["events"][-200:]
-            memory.save(data, memory_dir)
-            continue
+            record_event("architect_failed", name, full_name)
+            return None
 
         blueprint = read_json(blueprint_path) or {}
         if not (blueprint.get("statistics") or {}).get("code_files"):
             logger.info(f"{full_name} has no code files; skipping.")
-            data = memory.load(memory_dir)
-            data["events"].append(
-                {"at": now(), "type": "skipped_not_code", "repo": name, "detail": full_name}
-            )
-            data["events"] = data["events"][-200:]
-            memory.save(data, memory_dir)
-            continue
+            record_event("skipped_not_code", name, full_name)
+            return None
 
-        analyzed += 1
+        with state_lock:
+            if analyzed_state["count"] >= max_targets:
+                return None
+            analyzed_state["count"] += 1
+
         workorder = WORKORDERS / name / "workorder.json"
         selection = {"name": name, "repo_url": url, "action": None, "status": None}
 
@@ -208,29 +234,49 @@ def run_loop(
             selection["status"] = pipeline.get("status", "pipeline_error")
             logger.info(f"Pipeline finished: {selection['status']}")
         else:
-            data = memory.load(memory_dir)
-            entry = memory.sync_target(
-                name,
-                data,
-                workspace=workspace,
-                memory_dir=memory_dir,
-                logger=logger,
-            )
-            data["events"].append(
-                {
-                    "at": now(),
-                    "type": "awaiting_builder_work_order",
-                    "repo": name,
-                    "detail": full_name,
-                }
-            )
-            data["events"] = data["events"][-200:]
-            memory.save(data, memory_dir)
+            with state_lock:
+                data = memory.load(memory_dir)
+                entry = memory.sync_target(
+                    name,
+                    data,
+                    workspace=workspace,
+                    memory_dir=memory_dir,
+                    logger=logger,
+                )
+                data["events"].append(
+                    {
+                        "at": now(),
+                        "type": "awaiting_builder_work_order",
+                        "repo": name,
+                        "detail": full_name,
+                    }
+                )
+                data["events"] = data["events"][-200:]
+                memory.save(data, memory_dir)
             selection["action"] = "analyze_only"
             selection["status"] = entry.get("status", "analyzed")
             logger.info(f"{name} analyzed. No Work Order yet -> awaiting_builder_work_order")
 
-        sweep["selected"].append(selection)
+        return selection
+
+    max_workers = max(1, min(parallel, max_targets if max_targets > 0 else 1))
+    index = 0
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        while index < len(fresh):
+            remaining = max_targets - analyzed_state["count"]
+            if remaining <= 0:
+                break
+            batch_size = min(parallel, remaining, len(fresh) - index)
+            batch = fresh[index : index + batch_size]
+            index += batch_size
+            if parallel == 1 or batch_size == 1:
+                results = [process_candidate(repo) for repo in batch]
+            else:
+                futures = [executor.submit(process_candidate, repo) for repo in batch]
+                results = [future.result() for future in futures]
+            for selection in results:
+                if selection is not None:
+                    sweep["selected"].append(selection)
 
     sweep["finished_at"] = now()
     write_json(workspace / "last-sweep.json", sweep)

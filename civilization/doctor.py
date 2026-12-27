@@ -39,13 +39,68 @@ def run_doctor(
     logger: Logger | None = None,
     runner=None,
     which=None,
+    fix: bool = False,
 ) -> tuple[int, dict]:
-    """Check the local toolchain and workspace; return (exit_code, report)."""
+    """Check the local toolchain and workspace; return (exit_code, report).
+
+    With ``fix=True`` only safe, non-destructive repairs are applied (creating
+    missing directories and initializing a missing collective-memory ledger).
+    Existing or corrupt user data is never overwritten.
+    """
     runner = runner or run_command
     which = which or shutil.which
     workspace = resolve_workspace(workspace)
+    mem_dir = memory.resolve_memory_dir(memory_dir)
     logger = logger or Logger(prefix="DOCTOR")
     checks: list[dict] = []
+    fixes: list[dict] = []
+
+    def record_fix(action: str, status: str, detail: str) -> None:
+        fixes.append({"action": action, "status": status, "detail": detail})
+
+    if fix:
+        if workspace.exists():
+            record_fix("create_workspace", "skipped", f"already exists: {relpath(workspace)}")
+        else:
+            try:
+                workspace.mkdir(parents=True, exist_ok=True)
+                record_fix("create_workspace", "applied", f"created {relpath(workspace)}")
+            except OSError as exc:
+                record_fix("create_workspace", "failed", f"{relpath(workspace)}: {exc}")
+
+        leftover_probe = workspace / ".doctor-write-test"
+        if leftover_probe.exists():
+            try:
+                leftover_probe.unlink()
+                record_fix("remove_stale_probe", "applied", f"removed {relpath(leftover_probe)}")
+            except OSError as exc:
+                record_fix("remove_stale_probe", "failed", f"{relpath(leftover_probe)}: {exc}")
+
+        mem_path = mem_dir / memory.MEMORY_FILE_NAME
+        if mem_dir.exists():
+            record_fix("create_memory_dir", "skipped", f"already exists: {relpath(mem_dir)}")
+        else:
+            try:
+                mem_dir.mkdir(parents=True, exist_ok=True)
+                record_fix("create_memory_dir", "applied", f"created {relpath(mem_dir)}")
+            except OSError as exc:
+                record_fix("create_memory_dir", "failed", f"{relpath(mem_dir)}: {exc}")
+
+        if mem_path.exists():
+            if isinstance(read_json(mem_path, default=None), dict):
+                record_fix("init_memory", "skipped", f"already exists: {relpath(mem_path)}")
+            else:
+                record_fix(
+                    "init_memory",
+                    "skipped",
+                    f"invalid memory file left untouched for manual recovery: {relpath(mem_path)}",
+                )
+        else:
+            try:
+                memory.save(memory.load(mem_dir), mem_dir)
+                record_fix("init_memory", "applied", f"initialized {relpath(mem_path)}")
+            except OSError as exc:
+                record_fix("init_memory", "failed", f"{relpath(mem_path)}: {exc}")
 
     # Python
     python_version = ".".join(str(part) for part in sys.version_info[:3])
@@ -161,7 +216,6 @@ def run_doctor(
         checks.append(_check("workspace", "fail", f"not writable: {relpath(workspace)} ({exc})"))
 
     # Collective memory
-    mem_dir = memory.resolve_memory_dir(memory_dir)
     mem_path = mem_dir / memory.MEMORY_FILE_NAME
     if not mem_path.exists():
         checks.append(
@@ -227,6 +281,8 @@ def run_doctor(
     degraded = any(check["status"] != "ok" for check in checks)
     overall = "failed" if failed else ("degraded" if degraded else "ok")
 
+    for item in fixes:
+        logger.info(f"[FIX:{item['status'].upper()}] {item['action']}: {item['detail']}")
     for check in checks:
         logger.info(f"[{check['status'].upper()}] {check['name']}: {check['detail']}")
     logger.info(f"Doctor result: {overall} (Cloud Civilization {__version__})")
@@ -237,5 +293,7 @@ def run_doctor(
         "workspace": relpath(workspace),
         "memory_dir": relpath(mem_dir),
         "checks": checks,
+        "fix_requested": bool(fix),
+        "fixes": fixes,
     }
     return (1 if failed else 0), report

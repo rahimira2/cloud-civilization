@@ -8,7 +8,7 @@ import json
 import re
 from pathlib import Path
 
-from .common import CivilizationError
+from .common import ROOT, CivilizationError, relpath, write_json
 
 REQUIRED_FIELDS = ("repo_name", "branch", "commit_message")
 ABS_PATH_RE = re.compile(r"^(?:[A-Za-z]:|[\\/])")
@@ -271,6 +271,271 @@ def load_work_order(path, check_sources: bool = True) -> dict:
     if errors:
         raise WorkOrderError(errors)
     return order
+
+
+WORKORDER_SCHEMA_ID = "cloud-civilization/workorder/v1"
+SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
+
+
+def _string_list_schema(description: str) -> dict:
+    return {
+        "type": "array",
+        "description": description,
+        "items": {"type": "string", "minLength": 1, "pattern": r"\S"},
+    }
+
+
+def workorder_schema() -> dict:
+    """Return the JSON Schema (draft 2020-12) for a Work Order v1 document."""
+    return {
+        "$schema": SCHEMA_DIALECT,
+        "$id": "https://github.com/rahimira2/cloud-civilization/blob/main/schema/workorder.schema.json",
+        "title": "Cloud Civilization Work Order",
+        "description": (
+            "Contract consumed by the deterministic Builder, Reviewer, and Publisher. "
+            "Structural rules are enforced by civilization.workorder.validate_work_order; "
+            "template existence, size, binary, and duplicate checks happen during validation."
+        ),
+        "x-schema-version": WORKORDER_SCHEMA_ID,
+        "type": "object",
+        "required": ["repo_name", "branch", "commit_message"],
+        "additionalProperties": True,
+        "properties": {
+            "repo_name": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": r"^(?!\.{1,2}$)[^/\\]+$",
+                "description": "Workspace directory name of the cloned target (plain name, no slashes).",
+            },
+            "branch": {
+                "type": "string",
+                "pattern": r"^(?!/)(?!-)(?!.*\.\.)(?!.*\s)[A-Za-z0-9._/-]+(?<!/)$",
+                "description": "Git branch to create/check out.",
+            },
+            "commit_message": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": r"\S",
+                "description": "Commit message; the first line is the fallback PR title.",
+            },
+            "target_repo": {"type": "string", "description": "Upstream GitHub URL."},
+            "fork_name": {"type": "string", "description": "Fork repository name to publish from."},
+            "pr_title": {"type": "string", "description": "Pull Request title override."},
+            "pr_body": {"type": "string", "description": "Pull Request body override."},
+            "files": {
+                "type": "array",
+                "description": "Files to write. Each entry needs 'path' and exactly one of 'content' or 'from'.",
+                "items": {
+                    "type": "object",
+                    "required": ["path"],
+                    "additionalProperties": True,
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Repository-relative path (no absolute paths, '.' or '..').",
+                        },
+                        "content": {"type": "string", "description": "Inline UTF-8 text content."},
+                        "from": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Template path resolved relative to the Work Order directory.",
+                        },
+                    },
+                    "oneOf": [{"required": ["content"]}, {"required": ["from"]}],
+                },
+            },
+            "delete": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "description": "Repository-relative paths to remove with git rm -r.",
+            },
+            "commands": _string_list_schema("Verification commands executed in the target repository."),
+            "command_timeout": {
+                "type": "integer",
+                "minimum": 1,
+                "default": 600,
+                "description": "Timeout in seconds per command.",
+            },
+            "sandbox": {
+                "type": "boolean",
+                "default": False,
+                "description": "Force sandbox mode for Builder and Reviewer commands.",
+            },
+            "allowed_commands": _string_list_schema(
+                "Extra executable names allowed by the sandbox command policy."
+            ),
+            "allow_protected_files": {
+                "type": "boolean",
+                "default": False,
+                "description": "Permit writing or deleting protected paths (CI, manifests, lockfiles).",
+            },
+            "max_file_size_kb": {
+                "type": "integer",
+                "minimum": 1,
+                "default": DEFAULT_MAX_FILE_SIZE_KB,
+                "description": "Maximum size in KiB for each written file.",
+            },
+            "container_sandbox": {
+                "type": "boolean",
+                "default": False,
+                "description": "Run verification commands inside Docker/Podman with --network=none.",
+            },
+            "container_image": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": r"\S",
+                "description": "Container image used when container_sandbox is enabled.",
+            },
+            "container_engine": {
+                "type": "string",
+                "enum": ["auto", "docker", "podman"],
+                "default": "auto",
+                "description": "Container engine selection.",
+            },
+            "pr_draft": {
+                "type": "boolean",
+                "default": False,
+                "description": "Open the Pull Request as a draft.",
+            },
+            "pr_labels": _string_list_schema("Labels for new Pull Requests."),
+            "pr_reviewers": _string_list_schema("GitHub logins to request review from."),
+            "signature": {
+                "type": ["object", "string"],
+                "description": "Optional ML-DSA (v1) or hybrid ML-DSA + Ed25519 (v2) Work Order signature.",
+            },
+        },
+        "anyOf": [
+            {"properties": {"files": {"minItems": 1}}, "required": ["files"]},
+            {"properties": {"delete": {"minItems": 1}}, "required": ["delete"]},
+        ],
+    }
+
+
+def _read_order_object(path) -> dict:
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError as exc:
+        raise WorkOrderError([f"Work Order not found: {path}"]) from exc
+    except (json.JSONDecodeError, OSError) as exc:
+        raise WorkOrderError([f"Invalid Work Order JSON: {exc}"]) from exc
+    if not isinstance(data, dict):
+        raise WorkOrderError(["Work Order must be a JSON object"])
+    return data
+
+
+def new_work_order(
+    repo_name: str,
+    repo_url: str | None = None,
+    branch: str | None = None,
+    commit_message: str | None = None,
+    output=None,
+    force: bool = False,
+) -> dict:
+    """Write a starter Work Order skeleton and return a report.
+
+    The skeleton is intentionally not buildable (``files``/``commands`` are
+    empty) until a human or agent fills in the repair. Existing files are never
+    overwritten unless *force* is true.
+    """
+    if (
+        not isinstance(repo_name, str)
+        or not repo_name.strip()
+        or "/" in repo_name
+        or "\\" in repo_name
+        or repo_name in (".", "..")
+    ):
+        raise WorkOrderError(["repo_name must be a plain directory name"])
+    repo_name = repo_name.strip()
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", repo_name).strip("-._") or "target"
+    target_branch = branch or f"civilization/draft-{slug[:48].rstrip('-._')}"
+    order: dict = {"repo_name": repo_name}
+    if repo_url:
+        order["target_repo"] = repo_url
+    order.update(
+        {
+            "branch": target_branch,
+            "commit_message": commit_message or f"Update {repo_name}",
+            "files": [],
+            "commands": [],
+        }
+    )
+    path = (
+        Path(output).expanduser().resolve()
+        if output
+        else (ROOT / "workorders" / repo_name / "workorder.json")
+    )
+    existed = path.exists()
+    if existed and not force:
+        raise CivilizationError(
+            f"Work Order already exists: {path}",
+            hint="Pass --force to overwrite it or choose --output.",
+            code="file_exists",
+        )
+    write_json(path, order)
+    return {
+        "status": "ok",
+        "action": "workorder new",
+        "workorder": str(path),
+        "path": relpath(path),
+        "written": True,
+        "overwritten": existed,
+        "schema": WORKORDER_SCHEMA_ID,
+        "order": order,
+        "warnings": [
+            "files and commands are empty; add the repair and verification commands before build"
+        ],
+    }
+
+
+def _diff_values(a, b, path: str, changes: list[dict]) -> None:
+    if isinstance(a, dict) and isinstance(b, dict):
+        for key in sorted(set(a) | set(b)):
+            child = f"{path}.{key}" if path else str(key)
+            if key not in a:
+                changes.append({"path": child, "change": "added", "new": b[key]})
+            elif key not in b:
+                changes.append({"path": child, "change": "removed", "old": a[key]})
+            else:
+                _diff_values(a[key], b[key], child, changes)
+        return
+    if isinstance(a, list) and isinstance(b, list):
+        for index in range(max(len(a), len(b))):
+            child = f"{path}[{index}]"
+            if index >= len(a):
+                changes.append({"path": child, "change": "added", "new": b[index]})
+            elif index >= len(b):
+                changes.append({"path": child, "change": "removed", "old": a[index]})
+            else:
+                _diff_values(a[index], b[index], child, changes)
+        return
+    if a != b:
+        changes.append({"path": path or "$", "change": "changed", "old": a, "new": b})
+
+
+def diff_work_orders(path_a, path_b) -> dict:
+    """Return a deterministic recursive diff between two Work Order files."""
+    a_path = Path(path_a)
+    b_path = Path(path_b)
+    order_a = _read_order_object(a_path)
+    order_b = _read_order_object(b_path)
+    changes: list[dict] = []
+    _diff_values(order_a, order_b, "", changes)
+    digest_a = workorder_digest(a_path)
+    digest_b = workorder_digest(b_path)
+    return {
+        "status": "ok",
+        "action": "workorder diff",
+        "a": str(a_path),
+        "b": str(b_path),
+        "equal": not changes,
+        "change_count": len(changes),
+        "changes": changes,
+        "digest_a": digest_a,
+        "digest_b": digest_b,
+        "templates_equal": digest_a == digest_b,
+    }
 
 
 def lint_work_order(path: str, check_sources: bool = True) -> dict:

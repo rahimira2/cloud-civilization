@@ -5,8 +5,10 @@ from __future__ import annotations
 import time
 
 from . import focus as focus_module
+from . import lock as lock_module
 from . import memory
 from .common import (
+    ROOT,
     CivilizationError,
     Logger,
     read_json,
@@ -140,11 +142,235 @@ def collect_status(workspace=None, memory_dir=None, repo_name: str | None = None
             }
         )
 
+    by_status: dict[str, int] = {}
+    by_pqc_risk: dict[str, int] = {}
+    for target in targets:
+        status_key = str(target.get("status") or "unknown")
+        by_status[status_key] = by_status.get(status_key, 0) + 1
+        risk_key = str(target.get("pqc_risk") or "none")
+        by_pqc_risk[risk_key] = by_pqc_risk.get(risk_key, 0) + 1
+
     return {
         "workspace": relpath(workspace),
         "focus": focus_module.get_focus(workspace=workspace),
         "count": len(targets),
         "targets": targets,
+        "summary": {
+            "total": len(targets),
+            "by_status": dict(sorted(by_status.items())),
+            "by_pqc_risk": dict(sorted(by_pqc_risk.items())),
+        },
+    }
+
+
+def _escape_prometheus_label(value) -> str:
+    return str(value).replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
+
+
+def _prometheus_labels(labels: dict | None) -> str:
+    if not labels:
+        return ""
+    rendered = ",".join(
+        f'{key}="{_escape_prometheus_label(labels[key])}"' for key in sorted(labels)
+    )
+    return "{" + rendered + "}"
+
+
+def render_prometheus(report: dict) -> str:
+    """Render a status report as Prometheus text exposition format (0.0.4)."""
+    lines: list[str] = []
+
+    def emit(name: str, help_text: str, samples: list[tuple[dict | None, float | int]]) -> None:
+        if not samples:
+            return
+        lines.append(f"# HELP {name} {help_text}")
+        lines.append(f"# TYPE {name} gauge")
+        for labels, value in samples:
+            lines.append(f"{name}{_prometheus_labels(labels)} {value}")
+
+    targets = report.get("targets") or []
+    summary = report.get("summary") or {}
+    emit(
+        "civilization_targets",
+        "Number of targets known to the workspace.",
+        [(None, report.get("count", len(targets)))],
+    )
+    emit(
+        "civilization_status_targets",
+        "Number of targets by pipeline status.",
+        [
+            ({"status": key}, value)
+            for key, value in sorted((summary.get("by_status") or {}).items())
+        ],
+    )
+    emit(
+        "civilization_pqc_risk_targets",
+        "Number of targets by PQC quantum risk level.",
+        [
+            ({"risk": key}, value)
+            for key, value in sorted((summary.get("by_pqc_risk") or {}).items())
+        ],
+    )
+    emit(
+        "civilization_target_info",
+        "Target status and PQC risk (value is always 1).",
+        [
+            (
+                {
+                    "target": target["name"],
+                    "status": target.get("status") or "unknown",
+                    "pqc_risk": target.get("pqc_risk") or "none",
+                },
+                1,
+            )
+            for target in targets
+        ],
+    )
+    artifact_samples: list[tuple[dict | None, int]] = []
+    for target in targets:
+        for artifact, present in sorted((target.get("artifacts") or {}).items()):
+            artifact_samples.append(
+                (
+                    {"target": target["name"], "artifact": artifact},
+                    1 if present else 0,
+                )
+            )
+    emit(
+        "civilization_target_artifact",
+        "Workspace artifact presence for a target (1 present, 0 missing).",
+        artifact_samples,
+    )
+    emit(
+        "civilization_target_blocking_findings",
+        "Blocking review findings for a target.",
+        [
+            ({"target": target["name"]}, target["blocking_count"])
+            for target in targets
+            if isinstance(target.get("blocking_count"), int)
+            and not isinstance(target.get("blocking_count"), bool)
+        ],
+    )
+    emit(
+        "civilization_target_pqc_findings",
+        "Quantum-vulnerable cryptography findings for a target.",
+        [
+            ({"target": target["name"]}, target["pqc_findings"])
+            for target in targets
+            if isinstance(target.get("pqc_findings"), int)
+            and not isinstance(target.get("pqc_findings"), bool)
+        ],
+    )
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def _explain_commands(target: dict, repo_name: str, workorder_exists: bool, memory_entry: dict) -> list[str]:
+    status = target.get("status")
+    commands: list[str] = []
+    if not workorder_exists:
+        commands.append(f"python -m civilization workorder new {repo_name}")
+    if status in ("discovered", "analyze_failed"):
+        repo_url = memory_entry.get("repo_url")
+        if repo_url:
+            commands.append(f"python -m civilization analyze {repo_url} --name {repo_name}")
+        else:
+            commands.append(
+                f"python -m civilization analyze <repo-url> --name {repo_name}"
+            )
+    if status in ("analyzed", "awaiting_builder_work_order"):
+        commands.append(f"python -m civilization draft {repo_name}")
+        commands.append(f"python -m civilization workorder lint workorders/{repo_name}/workorder.json")
+        commands.append(f"python -m civilization orchestrate --repo-name {repo_name}")
+    if status == "awaiting_human_approval":
+        commands.append(f"python -m civilization publish {repo_name} --approved")
+    if status in (
+        "changes_requested",
+        "build_failed",
+        "review_failed",
+        "analyze_failed",
+        "running",
+    ):
+        commands.append(f"python -m civilization resume {repo_name}")
+    if status == "published":
+        commands.append(f"python -m civilization feedback {repo_name}")
+    if target.get("pqc_risk"):
+        commands.append("python -m civilization pqc plan <target-path>")
+    commands.append(f"python -m civilization status {repo_name} --json")
+    deduped: list[str] = []
+    for command in commands:
+        if command not in deduped:
+            deduped.append(command)
+    return deduped
+
+
+def explain_target(
+    repo_name: str,
+    workspace=None,
+    memory_dir=None,
+) -> dict:
+    """Explain the current state and next steps for one target."""
+    report = collect_status(workspace=workspace, memory_dir=memory_dir, repo_name=repo_name)
+    target = report["targets"][0]
+    ws_path = resolve_workspace(workspace)
+    from .workorder import lint_work_order
+
+    workorder_path = ROOT / "workorders" / repo_name / "workorder.json"
+    workorder_exists = workorder_path.is_file()
+    lint = lint_work_order(str(workorder_path), check_sources=True)
+
+    lock_path = lock_module.lock_path(repo_name, workspace=ws_path)
+    lock_present = lock_path.exists()
+    holder = lock_module.read_lock(lock_path) if lock_present else None
+    lock_stale = lock_module.lock_is_stale(lock_path) if lock_present else False
+
+    artifacts = target.get("artifacts") or {}
+    present = sorted(key for key, value in artifacts.items() if value)
+    missing = sorted(key for key, value in artifacts.items() if not value)
+    memory_entry = (memory.load(memory_dir).get("targets") or {}).get(repo_name, {}) or {}
+
+    explanation = (
+        f"{repo_name} is '{target.get('status')}'. "
+        f"Next action: {target.get('next_action')}"
+    )
+    if target.get("pqc_next_action") and target["pqc_next_action"] != "-":
+        explanation += f" PQC: {target['pqc_next_action']}"
+    if lock_present and not lock_stale:
+        explanation += f" An active workspace lock is held ({holder or 'unknown holder'})."
+    if not workorder_exists:
+        explanation += " No Work Order exists yet."
+
+    return {
+        "status": "ok",
+        "action": "explain",
+        "repo_name": repo_name,
+        "workspace": report["workspace"],
+        "target": target,
+        "current_status": target.get("status"),
+        "next_action": target.get("next_action"),
+        "explanation": explanation,
+        "artifacts": {"present": present, "missing": missing},
+        "workorder": {
+            "path": relpath(workorder_path),
+            "exists": workorder_exists,
+            "valid": bool(lint.get("ok")),
+            "errors": lint.get("errors", []),
+            "warnings": lint.get("warnings", []),
+        },
+        "lock": {
+            "path": relpath(lock_path),
+            "present": lock_present,
+            "stale": lock_stale,
+            "holder": holder,
+        },
+        "pqc": {
+            "risk": target.get("pqc_risk"),
+            "findings": target.get("pqc_findings"),
+            "schemes": target.get("pqc_schemes") or [],
+            "next_action": target.get("pqc_next_action"),
+        },
+        "memory": memory_entry,
+        "suggested_commands": _explain_commands(
+            target, repo_name, workorder_exists, memory_entry
+        ),
     }
 
 

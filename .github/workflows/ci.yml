@@ -5,30 +5,44 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.12"]
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.10", "3.12", "3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          python -m pip install -e ".[dev]"
       - name: Lint
         run: ruff check .
       - name: Documentation checks
         run: python -m civilization doccheck
-      - name: Test
-        run: pytest -q
+      - name: Test with coverage
+        run: coverage run -m pytest -q
+      - name: Coverage report
+        run: coverage report -m
+      - name: Coverage XML
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: coverage xml
+      - name: Upload coverage report
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-xml
+          path: coverage.xml
 
   native-pqc:
     runs-on: ${{ matrix.os }}
@@ -39,14 +53,14 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python-version: ["3.12"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install optional native PQC dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,pqc,crypto]"
+          python -m pip install -e ".[dev,pqc,crypto]"
       - name: Verify native backend is active
         run: |
           python -c "import json, subprocess, sys; payload = json.loads(subprocess.check_output([sys.executable, '-m', 'civilization', 'pqc', 'backend', '--json'])); assert payload['default_backend'] in ('pqcrypto', 'oqs'), payload; print('default_backend:', payload['default_backend'])"
@@ -54,3 +68,23 @@ jobs:
         run: pytest -q tests/test_pqc_acvp.py tests/test_pqc_differential.py tests/test_pqc_backend.py tests/test_pqc_hardening.py
       - name: Native PQC self-test
         run: python -m civilization pqc selftest --backend auto --json
+
+  container-sandbox:
+    name: Container sandbox (Docker)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Pull container image
+        run: docker pull python:3.12-slim
+      - name: Run real container sandbox integration test
+        env:
+          CIVILIZATION_TEST_CONTAINERS: "1"
+        run: pytest -q tests/test_container_integration.py

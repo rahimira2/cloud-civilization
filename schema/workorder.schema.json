@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rahimira2/cloud-civilization/blob/main/schema/workorder.schema.json",
+  "title": "Cloud Civilization Work Order",
+  "description": "Contract consumed by the deterministic Builder, Reviewer, and Publisher. Structural rules are enforced by civilization.workorder.validate_work_order; template existence, size, binary, and duplicate checks happen during validation.",
+  "x-schema-version": "cloud-civilization/workorder/v1",
+  "type": "object",
+  "required": [
+    "repo_name",
+    "branch",
+    "commit_message"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "repo_name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!\\.{1,2}$)[^/\\\\]+$",
+      "description": "Workspace directory name of the cloned target (plain name, no slashes)."
+    },
+    "branch": {
+      "type": "string",
+      "pattern": "^(?!/)(?!-)(?!.*\\.\\.)(?!.*\\s)[A-Za-z0-9._/-]+(?<!/)$",
+      "description": "Git branch to create/check out."
+    },
+    "commit_message": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Commit message; the first line is the fallback PR title."
+    },
+    "target_repo": {
+      "type": "string",
+      "description": "Upstream GitHub URL."
+    },
+    "fork_name": {
+      "type": "string",
+      "description": "Fork repository name to publish from."
+    },
+    "pr_title": {
+      "type": "string",
+      "description": "Pull Request title override."
+    },
+    "pr_body": {
+      "type": "string",
+      "description": "Pull Request body override."
+    },
+    "files": {
+      "type": "array",
+      "description": "Files to write. Each entry needs 'path' and exactly one of 'content' or 'from'.",
+      "items": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Repository-relative path (no absolute paths, '.' or '..')."
+          },
+          "content": {
+            "type": "string",
+            "description": "Inline UTF-8 text content."
+          },
+          "from": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Template path resolved relative to the Work Order directory."
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "content"
+            ]
+          },
+          {
+            "required": [
+              "from"
+            ]
+          }
+        ]
+      }
+    },
+    "delete": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Repository-relative paths to remove with git rm -r."
+    },
+    "commands": {
+      "type": "array",
+      "description": "Verification commands executed in the target repository.",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S"
+      }
+    },
+    "command_timeout": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 600,
+      "description": "Timeout in seconds per command."
+    },
+    "sandbox": {
+      "type": "boolean",
+      "default": false,
+      "description": "Force sandbox mode for Builder and Reviewer commands."
+    },
+    "allowed_commands": {
+      "type": "array",
+      "description": "Extra executable names allowed by the sandbox command policy.",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S"
+      }
+    },
+    "allow_protected_files": {
+      "type": "boolean",
+      "default": false,
+      "description": "Permit writing or deleting protected paths (CI, manifests, lockfiles)."
+    },
+    "max_file_size_kb": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 1024,
+      "description": "Maximum size in KiB for each written file."
+    },
+    "container_sandbox": {
+      "type": "boolean",
+      "default": false,
+      "description": "Run verification commands inside Docker/Podman with --network=none."
+    },
+    "container_image": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Container image used when container_sandbox is enabled."
+    },
+    "container_engine": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "docker",
+        "podman"
+      ],
+      "default": "auto",
+      "description": "Container engine selection."
+    },
+    "pr_draft": {
+      "type": "boolean",
+      "default": false,
+      "description": "Open the Pull Request as a draft."
+    },
+    "pr_labels": {
+      "type": "array",
+      "description": "Labels for new Pull Requests.",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S"
+      }
+    },
+    "pr_reviewers": {
+      "type": "array",
+      "description": "GitHub logins to request review from.",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S"
+      }
+    },
+    "signature": {
+      "type": [
+        "object",
+        "string"
+      ],
+      "description": "Optional ML-DSA (v1) or hybrid ML-DSA + Ed25519 (v2) Work Order signature."
+    }
+  },
+  "anyOf": [
+    {
+      "properties": {
+        "files": {
+          "minItems": 1
+        }
+      },
+      "required": [
+        "files"
+      ]
+    },
+    {
+      "properties": {
+        "delete": {
+          "minItems": 1
+        }
+      },
+      "required": [
+        "delete"
+      ]
+    }
+  ]
+}

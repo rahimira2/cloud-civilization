@@ -112,6 +112,25 @@ repository. It returns exit code `0` when the Work Order is valid and `1` otherw
 editors or CI before templates are generated). `warnings` lists non-blocking recommendations
 such as a missing `target_repo` or `pr_title`.
 
+### JSON Schema and lookup helpers
+
+- **JSON Schema**: [`schema/workorder.schema.json`](../schema/workorder.schema.json) (draft 2020-12)
+  mirrors this field reference for editors and generic validators. Regenerate it with
+  `python -m civilization workorder schema --output schema/workorder.schema.json` or
+  `python -m civilization workorder schema` (stdout). Structural rules (for example the
+  `files`/`delete` non-empty requirement, path safety, protected paths, and template existence)
+  are still enforced by `civilization.workorder.validate_work_order` during lint/build; the
+  schema is a convenience contract, not a replacement for validation.
+- **Scaffold**: `python -m civilization workorder new <repo_name> [--repo-url URL]
+  [--branch NAME] [--commit-message TEXT] [--output PATH] [--force]` writes a starter JSON
+  skeleton (empty `files`/`commands`, `branch` default `civilization/draft-<repo_name>`) to
+  `workorders/<repo_name>/workorder.json` or `--output`. It refuses to overwrite an existing
+  file without `--force` and is intentionally not buildable until completed.
+- **Diff**: `python -m civilization workorder diff <a.json> <b.json> [--json]` prints a
+  deterministic recursive field diff (`path`, `change` = `added|removed|changed`, `old`/`new`),
+  plus Work Order digests. It exits `0` when equal and `1` when different (or invalid). JSON
+  keys are sorted so output is stable.
+
 ## Examples
 
 ### Minimal inline Work Order

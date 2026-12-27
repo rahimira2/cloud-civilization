@@ -1,0 +1,37 @@
+# Example workflow: scan a repository for quantum-vulnerable cryptography.
+# Copy to .github/workflows/pqc-scan.yml in your repository.
+# Pin the action to a full commit SHA in production.
+name: PQC Scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pqc-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Scan with Cloud Civilization
+        uses: rahimira2/cloud-civilization@main # pin to a commit SHA or release tag
+        with:
+          path: "."
+          fail-on: "high"
+          output: "pqc-report.json"
+          cbom: "cbom.cdx.json"
+          sarif: "pqc.sarif"
+          version: "0.9.0"
+      - name: Upload PQC artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pqc-artifacts
+          path: |
+            pqc-report.json
+            cbom.cdx.json
+            pqc.sarif

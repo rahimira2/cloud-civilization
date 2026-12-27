@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-from . import memory
+from . import memory, plugins
 from .common import (
     ROOT,
     CivilizationError,
@@ -111,16 +111,28 @@ def parse_added_lines(diff_text: str) -> list[tuple[str, int, str]]:
     return added
 
 
+def _read_json_object(path: Path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def detect_test_command(repo_dir) -> str | None:
     repo_dir = Path(repo_dir)
     if (repo_dir / "package.json").exists():
-        try:
-            pkg = json.loads((repo_dir / "package.json").read_text(encoding="utf-8"))
-            script = (pkg.get("scripts") or {}).get("test", "")
-            if script and "no test specified" not in script:
-                return "npm test"
-        except (json.JSONDecodeError, OSError):
-            pass
+        pkg = _read_json_object(repo_dir / "package.json")
+        scripts = pkg.get("scripts") if isinstance(pkg, dict) else None
+        script = scripts.get("test", "") if isinstance(scripts, dict) else ""
+        if isinstance(script, str) and script and "no test specified" not in script:
+            if (repo_dir / "pnpm-lock.yaml").exists():
+                return "pnpm test"
+            if (repo_dir / "yarn.lock").exists():
+                return "yarn test"
+            if (repo_dir / "bun.lockb").exists() or (repo_dir / "bun.lock").exists():
+                return "bun test"
+            return "npm test"
     if (repo_dir / "go.mod").exists():
         return "go test ./..."
     if (repo_dir / "pytest.ini").exists():
@@ -132,6 +144,26 @@ def detect_test_command(repo_dir) -> str | None:
         return "pytest -q"
     if any(repo_dir.glob("test_*.py")):
         return "python -m unittest discover -q"
+    if (repo_dir / "Cargo.toml").exists():
+        return "cargo test"
+    if (repo_dir / "pom.xml").exists():
+        return "mvn -q test"
+    if (repo_dir / "gradlew").exists():
+        return "./gradlew test"
+    if (repo_dir / "gradlew.bat").exists():
+        return "gradlew.bat test"
+    if (repo_dir / "build.gradle").exists() or (repo_dir / "build.gradle.kts").exists():
+        return "gradle test"
+    if (repo_dir / "composer.json").exists():
+        composer = _read_json_object(repo_dir / "composer.json")
+        scripts = composer.get("scripts") if isinstance(composer, dict) else None
+        test_script = scripts.get("test") if isinstance(scripts, dict) else None
+        if isinstance(test_script, str) and test_script.strip():
+            return "composer test"
+    if (repo_dir / "mix.exs").exists():
+        return "mix test"
+    if any(repo_dir.glob("*.sln")) or any(repo_dir.glob("*.csproj")):
+        return "dotnet test"
     return None
 
 
@@ -210,6 +242,7 @@ def review(
     added_lines = parse_added_lines(diff_text)
     findings = []
     seen_findings: set[tuple] = set()
+    plugin_rules = plugins.load_reviewer_rules(logger=logger)
 
     def add_finding(severity, category, file, line, message):
         key = (severity, category, file, line, message)
@@ -237,6 +270,17 @@ def review(
             for severity, label, pattern in HYGIENE_PATTERNS:
                 if pattern.search(text):
                     add_finding(severity, "hygiene", file, lineno, f"{label}: {text.strip()[:120]}")
+        for rule in plugin_rules:
+            if rule.path_pattern is not None and not rule.path_pattern.search(file):
+                continue
+            if rule.pattern.search(text):
+                add_finding(
+                    rule.severity,
+                    rule.category,
+                    file,
+                    lineno,
+                    f"{rule.message} (plugin rule {rule.id})",
+                )
 
     # 1) Sensitive files
     for path in added_files:
@@ -419,6 +463,7 @@ def review(
         "blocking_count": len(blocking),
         "relevant_lessons": relevant_lessons,
         "pr_feedback": pr_feedback,
+        "plugin_rules": [rule.id for rule in plugin_rules],
         "verdict": verdict,
     }
 

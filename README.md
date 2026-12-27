@@ -169,6 +169,8 @@ python -m civilization demo --workspace /tmp/civilization-demo --json
 
 The demo never configures a remote or pushes. Re-running in the same workspace is allowed only for demo-generated directories (it refuses to overwrite non-demo directories).
 
+![Safe local demo: Builder -> Reviewer -> HTML report, no push](docs/assets/demo.svg)
+
 ---
 
 ## How It Works
@@ -207,14 +209,17 @@ flowchart LR
 
 ## Workflow Guide
 
-### Step 0 — Doctor and Config
+### Step 0 — Doctor, Init, and Config
 
 ```bash
+python -m civilization --version
+python -m civilization init .            # optional starter .civilization.toml
 python -m civilization doctor
+python -m civilization doctor --fix      # safe repairs only
 python -m civilization config show
 ```
 
-`doctor` checks Python, Git, `gh`, `gh auth`, `graphify`, optional container engine, workspace, memory, Work Order validity, and runs a quick backend-aware PQC self-test. `config show [--json]` prints the effective `.civilization.toml` configuration with secrets masked.
+`init [directory] [--force]` writes a commented `.civilization.toml` starter (validated, secret-free) and creates the workspace/memory directories; it refuses to overwrite an existing config without `--force`. `doctor` checks Python, Git, `gh`, `gh auth`, `graphify`, optional container engine, workspace, memory, Work Order validity, and runs a quick backend-aware PQC self-test. `doctor --fix` only applies safe repairs (create missing workspace/memory directories, initialize a missing memory ledger, remove a leftover probe); existing or corrupt data is never overwritten. `config show [--json]` prints the effective `.civilization.toml` configuration with secrets masked.
 
 ### Step 1 — Scout Candidates
 
@@ -253,11 +258,16 @@ A human or agent then writes the final Work Order at `workorders/<short-name>/wo
 # Structural + path + template + size/protected-file validation; no clone, no execution
 python -m civilization workorder lint workorders/<short-name>/workorder.json --json
 
+# Optional helpers: scaffold a skeleton, diff two Work Orders, dump the JSON Schema
+python -m civilization workorder new <short-name> --repo-url https://github.com/<owner>/<repo>
+python -m civilization workorder diff old.json new.json --json
+python -m civilization workorder schema --output schema/workorder.schema.json
+
 # Inspect the Builder plan without mutations
 python -m civilization build workorders/<short-name>/workorder.json --dry-run
 ```
 
-Use `workorder lint --no-check-sources` to skip checking that `from` templates exist on disk. See [Work Orders](#work-orders) and [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md).
+Use `workorder lint --no-check-sources` to skip checking that `from` templates exist on disk. `workorder new` writes a non-buildable skeleton (empty `files`/`commands`) and refuses to overwrite without `--force`. `workorder diff` exits `0` when the two Work Orders are equal and `1` when they differ. `workorder schema` prints or writes the draft 2020-12 schema (`schema/workorder.schema.json`). See [Work Orders](#work-orders) and [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md).
 
 ### Step 5 — Build and Verify
 
@@ -341,15 +351,20 @@ Fetches PR comments/reviews into `workspace/<short-name>-pr-feedback.json`. The 
 ```bash
 python -m civilization status
 python -m civilization status <short-name> --json
+python -m civilization explain <short-name>
+python -m civilization status --prometheus
 python -m civilization status --watch --interval 5 --dashboard --iterations 12
 python -m civilization report <short-name>
 python -m civilization cleanup <short-name>
 python -m civilization cleanup
 python -m civilization doccheck --json
 python -m civilization config show --json
+python -m civilization completion bash   # or zsh / powershell
 ```
 
-- `status` summarizes pipeline/build/review/PR/PQC state and the next action per target; `--watch` refreshes, `--dashboard` writes `dashboard.html`.
+- `status` summarizes pipeline/build/review/PR/PQC state and the next action per target; `--watch` refreshes, `--dashboard` writes `dashboard.html`, and `--prometheus` prints Prometheus text exposition metrics (`civilization_targets`, `civilization_status_targets`, `civilization_pqc_risk_targets`, `civilization_target_info`, `civilization_target_artifact`, and finding counters).
+- `explain <name>` shows one target's state, artifacts, Work Order/lock status, PQC risk, and suggested next commands (`--json` for machines).
+- `completion bash|zsh|powershell [--output <file>]` prints a static completion script generated from the CLI parser; no extra dependency is required.
 - `report <name>` writes `<name>-report.html` (including a PQC section when artifacts exist); omitting the name refreshes the dashboard only.
 - `cleanup [name]` removes `.sandbox/`, stale locks (older than `--stale-seconds`, default 6 hours), and stray `*.tmp` files; reports freed bytes.
 - `doccheck` validates internal Markdown links/anchors, version consistency between `pyproject.toml` and `civilization/__init__.py`, and that every top-level CLI command is documented.
@@ -368,9 +383,10 @@ python -m civilization focus --clear            # return to GitHub discovery
 python -m civilization loop                     # process only the focused repo
 python -m civilization loop --only owner/repo   # one-off override, not saved
 python -m civilization loop --no-focus          # ignore saved focus this sweep
+python -m civilization loop --limit 10 --parallel 4  # process up to 4 candidates at once
 ```
 
-Normal sweeps skip archived, oversized (`--max-size-kb`), and known repositories, then stop at `awaiting_builder_work_order` when no Work Order exists. A focused sweep skips Scout and reprocesses that single repository on every sweep by design. Focus never bypasses Builder, Reviewer, or human approval gates.
+Normal sweeps skip archived, oversized (`--max-size-kb`), and known repositories, then stop at `awaiting_builder_work_order` when no Work Order exists. A focused sweep skips Scout and reprocesses that single repository on every sweep by design. `--parallel N` (1–16, default 1) analyzes/builds up to `N` fresh candidates concurrently; each target keeps its own workspace lock and collective-memory updates are serialized. The reported `selected` order stays deterministic. Focus and parallelism never bypass Builder, Reviewer, or human approval gates.
 
 ### Step 12 — Collective Memory
 
@@ -392,24 +408,31 @@ Memory lives in `memory/civilization-memory.json` and `memory/LESSONS.md` (overr
 
 | Command | Purpose |
 | :--- | :--- |
+| `version` | Print the package version (`--version` is a global alias; `--json` supported) |
+| `init` | Write a starter `.civilization.toml` and create workspace/memory directories (`[directory]`, `--force`, `--json`) |
 | `scout` | Search GitHub for candidate repositories (`--query`, `--limit`) |
 | `analyze` | Clone, optionally graph-map, structurally scan, and emit a Completion Blueprint (`--name`) |
 | `draft` | Generate a draft Work Order skeleton and context pack (`--output`, `--no-feedback`) |
 | `workorder lint` | Validate Work Order structure, safe paths, template sources, size/protected rules (`--no-check-sources`, `--json`) |
+| `workorder new` | Create a starter Work Order skeleton (`--repo-url`, `--branch`, `--commit-message`, `--output`, `--force`) |
+| `workorder diff` | Show recursive field differences between two Work Orders (`--json`; exit `0` equal, `1` different) |
+| `workorder schema` | Print or write (`--output`) the Work Order JSON Schema (draft 2020-12) |
 | `build` | Apply a Work Order, run verification, roll back on failure, commit and emit patch/report (`--dry-run`, `--sandbox`, `--allow-command`, container flags, trust anchors) |
 | `review` | Audit a Builder branch with diff + full-file scans and test commands (`--base`, `--workorder`, `--test-command`, `--test-timeout`, sandbox/container flags) |
 | `orchestrate` | Run analyze → build → review and stop at the human gate (`--repo-name`, `--resume`, `--force-analyze`, lock and trust-anchor flags) |
 | `resume` / `retry` | Resume an interrupted or failed pipeline from its last good stage (aliases) |
 | `publish` | Publish a reviewed branch as a PR after `--approved` and all gates (`--dry-run`, `--draft`, `--label`, `--reviewer`, `--auto-rebase`, `--no-update-existing`, trust anchors) |
 | `feedback` | Fetch PR comments/reviews for the next cycle (`--upstream`, `--pr-number`) |
-| `status` | Workspace-wide status and next action per target (`--json`, `--watch`, `--interval`, `--iterations`, `--dashboard`) |
+| `status` | Workspace-wide status and next action per target (`--json`, `--watch`, `--interval`, `--iterations`, `--dashboard`, `--prometheus`) |
+| `explain` | Explain one target's state, artifacts, Work Order/lock, PQC risk, and suggested commands (`--json`) |
 | `report` | Write `<name>-report.html` and `dashboard.html` |
 | `cleanup` | Remove sandboxes, stale locks, and `*.tmp` files for all or one target (`--stale-seconds`) |
-| `loop` | Run one Scout sweep, or process the focused project (`--limit`, `--max-targets`, `--max-size-kb`, `--query`, `--only`, `--no-focus`) |
+| `loop` | Run one Scout sweep, or process the focused project (`--limit`, `--max-targets`, `--max-size-kb`, `--query`, `--only`, `--no-focus`, `--parallel N`) |
 | `focus` | Show, set, or clear the persisted single-project focus (`--name`, `--clear`) |
 | `pqc` | Post-quantum toolkit: `scan`, `plan`, `draft`/`fix`, `bench`, `backend`, `selftest`, `keygen`, `keygen-ed25519`, `address`, `sign`, `verify`, `encrypt`, `decrypt`, `sign-workorder`, `verify-workorder` |
 | `memory` | Collective memory: `summary`, `show`, `search`, `add-lesson`, `sync`, `sync-all` |
-| `doctor` | Toolchain, authentication, workspace, memory, Work Order, and quick PQC diagnostics |
+| `doctor` | Toolchain, authentication, workspace, memory, Work Order, and quick PQC diagnostics (`--fix` for safe repairs) |
+| `completion` | Print or write (`--output`) a shell completion script (`bash`, `zsh`, `powershell`) |
 | `demo` | Safe offline end-to-end demo on a synthetic repository (real Builder + Reviewer + HTML report; never pushes) |
 | `doccheck` | Verify Markdown links/anchors, version consistency, and documented CLI coverage (`[root]`, `--json`) |
 | `config show` | Print effective `.civilization.toml` configuration (`--config`, `--json`) |
@@ -418,6 +441,7 @@ Memory lives in `memory/civilization-memory.json` and `memory/LESSONS.md` (overr
 
 | Option | Description |
 | :--- | :--- |
+| `--version` | Print `civilization <version>` and exit (same as the `version` command) |
 | `--workspace <dir>` | Workspace root for clones and artifacts (default: `workspace/`; env `CLOUD_CIVILIZATION_WORKSPACE`) |
 | `--json` | Machine-readable JSON output on stdout (logs go to stderr) |
 | `--verbose` | Verbose logging |
@@ -429,6 +453,7 @@ Memory lives in `memory/civilization-memory.json` and `memory/LESSONS.md` (overr
 
 | Command | Exit codes |
 | :--- | :--- |
+| `version`, `init`, `completion`, `explain` | `0` success; `1` user-facing error (e.g. `init` refuses to overwrite without `--force`, `explain` unknown target) |
 | `scout`, `analyze`, `loop`, `status`, `focus` | `0` success; `1` user-facing error or invalid focus file (Scout failures are logged and return an empty result) |
 | `doctor` | `0` required checks pass (warnings allowed); `1` required check fails |
 | `build` | `0` for `committed`, `no_changes`, or `dry_run`; `1` for validation, sandbox/container policy, runtime, size/binary, or verification failures |
@@ -437,6 +462,8 @@ Memory lives in `memory/civilization-memory.json` and `memory/LESSONS.md` (overr
 | `publish` | `0` published, dry-run, or already-published; `1` gate refusal, advanced base without `--auto-rebase`, duplicate PR, or command failure |
 | `draft`, `cleanup`, `report`, `feedback`, `memory`, `demo`, `config show` | `0` success; `1` error |
 | `workorder lint`, `doccheck` | `0` valid/pass; `1` invalid/violations |
+| `workorder new`, `workorder schema` | `0` success; `1` error (`workorder new` refuses to overwrite without `--force`) |
+| `workorder diff` | `0` Work Orders are equal; `1` they differ or an input is invalid |
 | `pqc` | Most subcommands: `0` success, `1` error. `scan`/`plan` also exit `1` when `--fail-on` triggers (outputs still written). `verify`/`verify-workorder`: `0` valid, `1` invalid/error. `selftest`: `0` all pass, `1` failure |
 
 With `--json`, successful results are printed to stdout. User-facing errors use:
@@ -447,6 +474,7 @@ With `--json`, successful results are printed to stdout. User-facing errors use:
   "ok": false,
   "error": "...",
   "error_type": "...",
+  "error_code": "...",
   "hint": "...",
   "next_action": "...",
   "command": "...",
@@ -555,9 +583,10 @@ A **Work Order** is the auditable contract between an author and the determinist
 | `command_timeout` | Default `600` seconds per command |
 | `signature` | Optional ML-DSA (v1) or hybrid ML-DSA + Ed25519 (v2) signature over the Work Order and `from` templates |
 
-- At least one entry in `files` or `delete` is required; empty Work Orders are rejected.
+- At least one entry in `files` or `delete` is required; empty Work Orders are rejected. `workorder new` intentionally writes a non-buildable skeleton (empty `files`/`commands`) for a human or agent to complete.
 - Paths are validated before any mutation: relative only, no `.`/`..`, no NUL bytes, no duplicates/conflicts, must resolve inside the repository.
-- Use [`tools/fix_workorder.py`](tools/fix_workorder.py) to inline `from` templates into a self-contained Work Order.
+- JSON Schema (draft 2020-12) for editors and validation: [`schema/workorder.schema.json`](schema/workorder.schema.json), regenerated with `workorder schema --output schema/workorder.schema.json`. Structural and template checks still happen in `civilization.workorder.validate_work_order`.
+- Use [`tools/fix_workorder.py`](tools/fix_workorder.py) to inline `from` templates into a self-contained Work Order; use `workorder diff` to review changes between two Work Orders.
 - Full field reference, validation messages, execution semantics, and examples: [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md).
 
 ---
@@ -1072,10 +1101,13 @@ To simulate dependency-free CI locally, use a clean virtual environment with onl
 
 | Job | Runner matrix | Installs | Runs |
 | :--- | :--- | :--- | :--- |
-| `test` | Ubuntu + Windows × Python 3.10, 3.12 | `pip install -e ".[dev]"` only | `ruff check .`, `python -m civilization doccheck`, `pytest -q` |
+| `test` | Ubuntu + Windows + macOS × Python 3.10, 3.12, 3.13, 3.14 | `pip install -e ".[dev]"` only | `ruff check .`, `python -m civilization doccheck`, `coverage run -m pytest -q`, `coverage report -m`, coverage XML artifact upload |
 | `native-pqc` | Ubuntu + Windows × Python 3.12 | `pip install -e ".[dev,pqc,crypto]"` | asserts default backend is native (`pqcrypto` or `oqs`), runs ACVP KAT + differential + backend + hardening tests, runs `pqc selftest --backend auto --json` |
+| `container-sandbox` | Ubuntu × Python 3.12 | `pip install -e ".[dev]"` + `docker pull python:3.12-slim` | real Docker sandbox integration tests (`CIVILIZATION_TEST_CONTAINERS=1 pytest -q tests/test_container_integration.py`) |
 
 The default test job stays dependency-free by design. `tests/test_pqc_acvp.py` + `tests/vectors/acvp_kat.json` are regression checks over a small NIST FIPS 203/204 KAT subset, not ACVP/CAVP validation. `oqs` is not installed in CI; its adapter is covered with a fake module in tests.
+
+Additional workflows: `codeql.yml` (CodeQL security-and-quality analysis), `scorecard.yml` (OpenSSF Scorecard with SARIF upload), and `security-audit.yml` (scheduled `pip-audit` over optional/dev dependencies). All third-party Actions are pinned to commit SHAs, and `dependabot.yml` keeps Actions and Python development dependencies updated. Release artifacts include a CycloneDX SBOM.
 
 ### Release Workflow
 
@@ -1195,8 +1227,16 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) for detailed guidelines.
 | [`docs/PQC.md`](docs/PQC.md) | PQC guide: backends, policy, key files, addresses, signatures, envelopes, scanner, CBOM/SARIF, planner, signing, reference toolkit, production guidance, honest limitations |
 | [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md) | Work Order schema, field reference, validation errors, execution semantics, signing, PR feedback loop |
 | [`docs/UPGRADE.md`](docs/UPGRADE.md) | Version upgrade guide and migration notes |
+| [`docs/COMPARISON.md`](docs/COMPARISON.md) | How Cloud Civilization compares with adjacent automation and PQC inventory tools |
+| [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) | Compatibility, deprecation, and PQC backend support policy |
+| [`docs/fa/README.md`](docs/fa/README.md) | Persian (Farsi) overview and quick start |
+| [`SECURITY.md`](SECURITY.md) | Security policy, private vulnerability reporting, and trust boundaries |
+| [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | Contributor Covenant code of conduct |
+| [`ROADMAP.md`](ROADMAP.md) | Direction, non-goals, and planned work |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history (Keep a Changelog) |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Development setup, guidelines, tests, documentation rules |
+| [`action.yml`](action.yml) | Composite GitHub Action for PQC scanning with CBOM/SARIF outputs |
+| [`examples/`](examples/) | Minimal Work Order and example workflows (PQC scan, issue command) |
 | [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) | Upstream licenses for Work Order templates |
 | [Security model and limitations](#limitations-honest-and-complete) | This README's safety-model and honest-limitations sections |
 
@@ -1223,6 +1263,10 @@ Work Orders may include source or test templates derived from upstream repositor
 | **PyPI** | [cloud-civilization](https://pypi.org/project/cloud-civilization/) — v0.9.0 published on `v*` tags via the `Release` workflow (`PYPI_API_TOKEN` or Trusted Publishing) |
 | **Changelog** | [`CHANGELOG.md`](CHANGELOG.md) |
 | **Contributing** | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
+| **Security Policy** | [`SECURITY.md`](SECURITY.md) |
+| **Code of Conduct** | [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) |
+| **Roadmap** | [`ROADMAP.md`](ROADMAP.md) |
+| **PQC Scan Action** | [`action.yml`](action.yml) |
 
 ---
 

@@ -33,9 +33,16 @@ DEFAULT_WORKSPACE = ROOT / "workspace"
 class CivilizationError(Exception):
     """Base exception for expected, user-facing errors."""
 
-    def __init__(self, message: str, hint: str | None = None):
+    def __init__(
+        self,
+        message: str,
+        hint: str | None = None,
+        *,
+        code: str | None = None,
+    ):
         super().__init__(message)
         self.hint = hint
+        self.code = code
 
 
 def new_run_id() -> str:
@@ -100,6 +107,39 @@ def suggest_next_action(exc: BaseException) -> str | None:
     return None
 
 
+# Stable machine-readable error codes keyed by exception class name (checked in
+# MRO order so subclasses inherit the closest known code).
+_ERROR_CODE_BY_CLASS = {
+    "CivilizationError": "civilization_error",
+    "WorkOrderError": "workorder_invalid",
+    "ConfigError": "config_invalid",
+    "WorkspaceLockedError": "workspace_locked",
+    "SandboxError": "sandbox_error",
+    "ReviewerError": "reviewer_error",
+    "PublisherError": "publisher_error",
+    "InvalidTransition": "invalid_transition",
+    "PQCryptoError": "pqc_error",
+}
+
+
+def error_code_for(exc: BaseException) -> str:
+    """Return a stable snake_case error code for *exc*."""
+    explicit = getattr(exc, "code", None)
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    for cls in type(exc).__mro__:
+        code = _ERROR_CODE_BY_CLASS.get(cls.__name__)
+        if code:
+            return code
+    if isinstance(exc, FileNotFoundError):
+        return "file_not_found"
+    if isinstance(exc, OSError):
+        return "io_error"
+    if isinstance(exc, ValueError):
+        return "invalid_value"
+    return "error"
+
+
 def error_payload(
     exc: BaseException,
     *,
@@ -113,6 +153,7 @@ def error_payload(
         "ok": False,
         "error": str(exc),
         "error_type": type(exc).__name__,
+        "error_code": error_code_for(exc),
         "hint": hint,
         "next_action": hint,
     }

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/rahimira2/cloud-civilization/security/advisories/new
+    about: Report security issues privately; do not open a public issue.
+  - name: Documentation
+    url: https://github.com/rahimira2/cloud-civilization#readme
+    about: Read the README, docs/PQC.md, docs/WORK_ORDER.md, and docs/ARCHITECTURE.md first.

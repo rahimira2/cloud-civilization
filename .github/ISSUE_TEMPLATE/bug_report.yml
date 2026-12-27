@@ -1,0 +1,71 @@
+name: Bug report
+description: Report a reproducible bug in the CLI, pipeline, scanner, or documentation.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please never paste real secrets, tokens, or private keys.
+        For security vulnerabilities use private reporting instead: https://github.com/rahimira2/cloud-civilization/security/advisories/new
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      description: Output of `python -m civilization version` or the commit SHA.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CLI / configuration
+        - Builder / Reviewer / Orchestrator / Publisher
+        - Sandbox / container sandbox
+        - PQC scanner / planner / CBOM / SARIF
+        - PQC keys / signatures / envelopes / Work Order signing
+        - Documentation / packaging / CI
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Use a synthetic local repository when possible.
+      placeholder: |
+        1. Run `python -m civilization ...`
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior / logs
+      description: Remove secrets and personal paths before pasting logs. `--json` output is usually most useful.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python version, git/gh version, optional extras installed (`pqcrypto`, `cryptography`, `oqs`).
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and documentation.
+          required: true
+        - label: I removed secrets, tokens, and private keys from this report.
+          required: true

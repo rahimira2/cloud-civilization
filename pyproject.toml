@@ -13,9 +13,10 @@ authors = [{ name = "rahimira2" }]
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "ruff>=0.6", "coverage>=7.4", "hypothesis>=6.98"]
 pqc = ["pqcrypto>=1.0"]
 crypto = ["cryptography>=41"]
+completion = ["argcomplete>=3.0"]
 
 [project.scripts]
 civilization = "civilization.cli:main"
@@ -27,6 +28,22 @@ include = ["civilization*"]
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "container: integration tests that require Docker or Podman and CIVILIZATION_TEST_CONTAINERS=1",
+]
+
+[tool.coverage.run]
+source = ["civilization"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]
 
 [tool.ruff]
 line-length = 120

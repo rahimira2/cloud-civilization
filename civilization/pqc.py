@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import __version__
+from . import __version__, plugins
 from .common import CivilizationError, Logger, now, relpath, resolve_workspace, write_json
 
 SKIP_DIRS = {
@@ -451,6 +451,7 @@ def scan_path(path: str | Path, logger: Logger | None = None) -> dict[str, Any]:
     findings: list[PQCFinding] = []
     files_scanned = 0
     manifest_packages: set[str] = set()
+    plugin_rules = plugins.load_scanner_rules(logger=logger)
 
     for file_path, rel, text in _iter_code_files(root):
         files_scanned += 1
@@ -547,6 +548,31 @@ def scan_path(path: str | Path, logger: Logger | None = None) -> dict[str, Any]:
                     )
                 )
 
+            # Optional entry-point plugin rules (after core rules, before draft names).
+            for plugin_rule in plugin_rules:
+                if plugin_rule.path_pattern is not None and not plugin_rule.path_pattern.search(rel):
+                    continue
+                match = plugin_rule.pattern.search(line)
+                if not match or plugin_rule.scheme in line_schemes:
+                    continue
+                line_schemes.add(plugin_rule.scheme)
+                findings.append(
+                    PQCFinding(
+                        file=rel,
+                        line=lineno,
+                        scheme=plugin_rule.scheme,
+                        category=plugin_rule.category,
+                        severity=plugin_rule.severity,
+                        quantum_risk=plugin_rule.quantum_risk,
+                        message=f"{plugin_rule.rule} detected on line {lineno}: {code[:120]}",
+                        recommendation=plugin_rule.recommendation,
+                        migration_target=plugin_rule.migration_target,
+                        code=code,
+                        rule=plugin_rule.rule,
+                        detail=match.group(0),
+                    )
+                )
+
             # Obsolete draft PQC names (first matching family only).
             for rule_name, pattern, scheme, recommendation, migration in _OBSOLETE_RULES:
                 match = pattern.search(line)
@@ -639,6 +665,7 @@ def scan_path(path: str | Path, logger: Logger | None = None) -> dict[str, Any]:
         "quantum_broken_count": quantum_broken_count,
         "finding_count": len(findings),
         "manifest_packages": sorted(manifest_packages),
+        "plugin_rules": [rule.rule for rule in plugin_rules],
         "summary": {
             "by_scheme": {s: sum(1 for f in findings if f.scheme == s) for s in schemes},
             "by_category": {c: sum(1 for f in findings if f.category == c) for c in categories},
