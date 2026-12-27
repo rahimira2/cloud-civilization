@@ -3,6 +3,34 @@
 This guide covers upgrade notes between Cloud Civilization versions. For the full history see
 [`CHANGELOG.md`](../CHANGELOG.md).
 
+## Unreleased
+
+Additive PQC depth, workflow and testing improvements; existing commands, formats and
+dependency-free behavior are unchanged.
+
+1. **New `pqc` commands and flags**: `pqc rekey-workorder` rotates a Work Order signing key
+   (verifying the previous signature via repeatable `--old-key`/`--old-ed25519-key`, or
+   `--force`, with optional `--ed25519-key`, `--hedged` and same-directory `--output` when
+   relative `from` templates exist); `pqc plan --markdown <path>` / `--html <path>` write
+   Markdown/HTML migration plan reports and the JSON report adds `markdown`/`html`.
+2. **Scanner and artifacts**: new `x509_certificate`, `x509_key_material` and `ssh_key_material`
+   rules (`x509` scheme; PEM/OpenSSH body lines are skipped). Plan migrations gain an `effort`
+   object and plans gain `effort_summary`; CBOM gains a `dependencies` graph; SARIF results gain
+   single-location `codeFlows`. All are additive fields.
+3. **Tooling and ergonomics (from the 0.10 theme)**: `version`/`--version`, `init`, `explain`,
+   `doctor --fix`, `workorder new|diff|schema`, `completion bash|zsh|powershell`,
+   `status --prometheus`, `loop --parallel N`, stable `error_code` in JSON errors, plugin groups
+   `civilization.reviewer_rules` / `civilization.pqc_scanner_rules`, composite GitHub Action
+   (`action.yml`), examples, security/community docs, and property/fuzz plus bundle-size
+   regression tests. `hypothesis`/`coverage` remain optional dev dependencies.
+4. **Tests**: the official ACVP FIPS 203/204 KAT subset is expanded, and locally generated
+   Wycheproof-style edge tests are added; both remain regression testing only, not ACVP/CAVP
+   certification. Property-based tests (`tests/test_properties.py`, skipped when optional
+   `hypothesis` is unavailable), deterministic fuzz tests (`tests/test_fuzz_deterministic.py`),
+   bundle-size/import-footprint checks (`tests/test_bundle_size.py`) and built-in rule-coverage
+   tests (`tests/test_rule_coverage.py`) are included. Malformed Work Order JSON now consistently
+   raises `WorkOrderError` instead of raw decoder exceptions.
+
 ## Upgrading to 0.9.0 (from 0.8.0)
 
 0.9.0 is a post-quantum cryptography hardening release. Defaults remain backward compatible and

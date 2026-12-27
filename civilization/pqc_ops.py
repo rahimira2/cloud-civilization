@@ -191,7 +191,7 @@ def _strict_json_loads(text: str, label: str) -> Any:
         )
     except PQCryptoError:
         raise
-    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+    except (TypeError, ValueError, RecursionError) as exc:
         raise PQCryptoError(f"{label} is not valid JSON: {exc}") from exc
 
 
@@ -1662,6 +1662,104 @@ def _normalize_ed_key(item: Any) -> Any:
     return item
 
 
+def _sign_workorder_order(
+    order: dict[str, Any],
+    base_dir: str | Path,
+    key_path: str | Path,
+    *,
+    scheme: str | None = None,
+    backend: str = "auto",
+    passphrase: str | bytes | None = None,
+    ed25519_key_path: str | Path | None = None,
+    ed25519_passphrase: str | bytes | None = None,
+    hedged: bool = False,
+    require_hybrid: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build a Work Order signature object and report fields for *order*."""
+    if not isinstance(order, dict):
+        raise PQCryptoError("Work Order must be a JSON object")
+    if require_hybrid and not ed25519_key_path:
+        raise PQCryptoError(
+            "hybrid Work Order signing requires an Ed25519 secret key (--ed25519-key)"
+        )
+    key = load_key(key_path, expect="secret", scheme=scheme, passphrase=passphrase)
+    key_scheme = key["scheme"]
+    if key_scheme not in WORKORDER_SIGNATURE_SCHEMES:
+        raise PQCryptoError(
+            f"Work Orders must be signed with one of: {', '.join(WORKORDER_SIGNATURE_SCHEMES)}"
+        )
+    ed_key: dict[str, Any] | None = None
+    if ed25519_key_path:
+        ed_key = load_ed25519_key(
+            ed25519_key_path, expect="secret", passphrase=ed25519_passphrase
+        )
+    digest = workorder_signing_digest(order, base_dir=base_dir)
+    resolved = pqc_backend.resolve_backend(
+        backend, scheme=key_scheme, deterministic=not hedged
+    )
+    signature = pqc_backend.sign(
+        key_scheme,
+        key["secret_key"],
+        digest,
+        ctx=WORKORDER_CONTEXT,
+        deterministic=not hedged,
+        backend=resolved,
+    )
+    signed_at = now()
+    ed_signature = b""
+    if ed_key is not None:
+        ed_signature = pqc_backend.ed25519_sign(
+            ed_key["secret_key"], _ed25519_workorder_message(digest)
+        )
+        stored = {
+            "format": WORKORDER_SIGNATURE_FORMAT_V2,
+            "scheme": key_scheme,
+            "backend": resolved,
+            "context": WORKORDER_CONTEXT.decode("ascii"),
+            "public_key_fingerprint": key["fingerprint"],
+            "value": _b64encode(signature),
+            "ed25519": {
+                "algorithm": ED25519_SCHEME,
+                "backend": "cryptography",
+                "context": WORKORDER_ED25519_CONTEXT.decode("ascii"),
+                "public_key_fingerprint": ed_key["fingerprint"],
+                "value": _b64encode(ed_signature),
+            },
+            "signed_at": signed_at,
+        }
+    else:
+        stored = {
+            "format": WORKORDER_SIGNATURE_FORMAT,
+            "scheme": key_scheme,
+            "backend": resolved,
+            "context": WORKORDER_CONTEXT.decode("ascii"),
+            "public_key_fingerprint": key["fingerprint"],
+            "value": _b64encode(signature),
+            "signed_at": signed_at,
+        }
+    actual_hedged = bool(hedged or resolved != "reference")
+    fields: dict[str, Any] = {
+        "scheme": key_scheme,
+        "backend": resolved,
+        "public_key_fingerprint": key["fingerprint"],
+        "signature_size": len(signature),
+        "signed_at": signed_at,
+        "format": stored["format"],
+        "hybrid": ed_key is not None,
+        "hedged": actual_hedged,
+        "deterministic": not actual_hedged,
+        "hedging_note": (
+            "native ML-DSA signing is hedged with fresh randomness"
+            if resolved != "reference"
+            else ("hedged signing requested" if hedged else "reference deterministic signing")
+        ),
+    }
+    if ed_key is not None:
+        fields["ed25519_public_key_fingerprint"] = ed_key["fingerprint"]
+        fields["ed25519_signature_size"] = len(ed_signature)
+    return stored, fields
+
+
 def sign_workorder_file(
     workorder_path: str | Path,
     key_path: str | Path,
@@ -1684,89 +1782,157 @@ def sign_workorder_file(
     order_path, order = _read_json_file(workorder_path, "Work Order")
     if not isinstance(order, dict):
         raise PQCryptoError("Work Order must be a JSON object")
-    if require_hybrid and not ed25519_key_path:
-        raise PQCryptoError(
-            "hybrid Work Order signing requires an Ed25519 secret key (--ed25519-key)"
-        )
-    key = load_key(key_path, expect="secret", scheme=scheme, passphrase=passphrase)
-    key_scheme = key["scheme"]
-    if key_scheme not in WORKORDER_SIGNATURE_SCHEMES:
-        raise PQCryptoError(
-            f"Work Orders must be signed with one of: {', '.join(WORKORDER_SIGNATURE_SCHEMES)}"
-        )
-    ed_key: dict[str, Any] | None = None
-    if ed25519_key_path:
-        ed_key = load_ed25519_key(
-            ed25519_key_path, expect="secret", passphrase=ed25519_passphrase
-        )
-    digest = workorder_signing_digest(order, base_dir=order_path.parent)
-    resolved = pqc_backend.resolve_backend(
-        backend, scheme=key_scheme, deterministic=not hedged
+    signature, fields = _sign_workorder_order(
+        order,
+        order_path.parent,
+        key_path,
+        scheme=scheme,
+        backend=backend,
+        passphrase=passphrase,
+        ed25519_key_path=ed25519_key_path,
+        ed25519_passphrase=ed25519_passphrase,
+        hedged=hedged,
+        require_hybrid=require_hybrid,
     )
-    signature = pqc_backend.sign(
-        key_scheme,
-        key["secret_key"],
-        digest,
-        ctx=WORKORDER_CONTEXT,
-        deterministic=not hedged,
-        backend=resolved,
-    )
-    signed_at = now()
-    if ed_key is not None:
-        ed_signature = pqc_backend.ed25519_sign(
-            ed_key["secret_key"], _ed25519_workorder_message(digest)
-        )
-        order["signature"] = {
-            "format": WORKORDER_SIGNATURE_FORMAT_V2,
-            "scheme": key_scheme,
-            "backend": resolved,
-            "context": WORKORDER_CONTEXT.decode("ascii"),
-            "public_key_fingerprint": key["fingerprint"],
-            "value": _b64encode(signature),
-            "ed25519": {
-                "algorithm": ED25519_SCHEME,
-                "backend": "cryptography",
-                "context": WORKORDER_ED25519_CONTEXT.decode("ascii"),
-                "public_key_fingerprint": ed_key["fingerprint"],
-                "value": _b64encode(ed_signature),
-            },
-            "signed_at": signed_at,
-        }
-    else:
-        ed_signature = b""
-        order["signature"] = {
-            "format": WORKORDER_SIGNATURE_FORMAT,
-            "scheme": key_scheme,
-            "backend": resolved,
-            "context": WORKORDER_CONTEXT.decode("ascii"),
-            "public_key_fingerprint": key["fingerprint"],
-            "value": _b64encode(signature),
-            "signed_at": signed_at,
-        }
+    order["signature"] = signature
     _write_json_safe(order_path, order)
-    actual_hedged = bool(hedged or resolved != "reference")
     report: dict[str, Any] = {
         "status": "ok",
         "action": "sign-workorder",
         "workorder": str(order_path),
-        "scheme": key_scheme,
-        "backend": resolved,
-        "public_key_fingerprint": key["fingerprint"],
-        "signature_size": len(signature),
-        "signed_at": signed_at,
-        "format": order["signature"]["format"],
-        "hybrid": ed_key is not None,
-        "hedged": actual_hedged,
-        "deterministic": not actual_hedged,
-        "hedging_note": (
-            "native ML-DSA signing is hedged with fresh randomness"
-            if resolved != "reference"
-            else ("hedged signing requested" if hedged else "reference deterministic signing")
-        ),
+        **fields,
     }
-    if ed_key is not None:
-        report["ed25519_public_key_fingerprint"] = ed_key["fingerprint"]
-        report["ed25519_signature_size"] = len(ed_signature)
+    return report
+
+
+def rekey_workorder_file(
+    workorder_path: str | Path,
+    key_path: str | Path,
+    *,
+    scheme: str | None = None,
+    backend: str = "auto",
+    passphrase: str | bytes | None = None,
+    ed25519_key_path: str | Path | None = None,
+    ed25519_passphrase: str | bytes | None = None,
+    hedged: bool = False,
+    old_key_paths: Any = None,
+    old_ed25519_key_paths: Any = None,
+    force: bool = False,
+    output: str | Path | None = None,
+) -> dict[str, Any]:
+    """Rotate the signing key of a Work Order.
+
+    If the Work Order already carries a signature, it is verified fail-closed
+    against ``old_key_paths`` (and ``old_ed25519_key_paths`` for hybrid v2
+    signatures) before the new signature is written, unless ``force`` is set.
+    ``output`` writes the rekeyed Work Order to a new file instead of updating
+    the original in place.
+    """
+    order_path, order = _read_json_file(workorder_path, "Work Order")
+    if not isinstance(order, dict):
+        raise PQCryptoError("Work Order must be a JSON object")
+    dest = (
+        _prepare_output_path(output, "write rekeyed Work Order")
+        if output is not None
+        else order_path.resolve()
+    )
+    files = order.get("files")
+    has_relative_from = isinstance(files, list) and any(
+        isinstance(entry, dict)
+        and isinstance(entry.get("from"), str)
+        and not Path(entry["from"]).is_absolute()
+        for entry in files
+    )
+    if (
+        has_relative_from
+        and dest.parent != order_path.resolve().parent
+    ):
+        raise PQCryptoError(
+            "--output must be in the same directory as the Work Order when 'from' templates "
+            "use relative paths (the signature binds templates relative to the Work Order)"
+        )
+    previous = order.get("signature")
+    has_previous = isinstance(previous, dict)
+    previous_info: dict[str, Any] = {"present": has_previous}
+    if has_previous:
+        previous_info.update(
+            {
+                "format": previous.get("format"),
+                "scheme": previous.get("scheme"),
+                "public_key_fingerprint": previous.get("public_key_fingerprint"),
+                "signed_at": previous.get("signed_at"),
+                "hybrid": previous.get("format") == WORKORDER_SIGNATURE_FORMAT_V2,
+            }
+        )
+        if isinstance(previous.get("ed25519"), dict):
+            previous_info["ed25519_public_key_fingerprint"] = previous["ed25519"].get(
+                "public_key_fingerprint"
+            )
+    old_ml_paths = [item for item in _as_path_list(old_key_paths) if item]
+    old_ed_paths = [item for item in _as_path_list(old_ed25519_key_paths) if item]
+    if not has_previous and (old_ml_paths or old_ed_paths):
+        raise PQCryptoError(
+            "Work Order is not signed; --old-key/--old-ed25519-key cannot verify a previous signature"
+        )
+    verified_old = False
+    old_verification: dict[str, Any] | None = None
+    if has_previous:
+        if not old_ml_paths and not force:
+            raise PQCryptoError(
+                "Work Order is already signed; pass --old-key (and --old-ed25519-key for "
+                "hybrid signatures) to verify it before rekeying, or --force to replace it"
+            )
+        if old_ml_paths:
+            verification = verify_workorder_file(
+                order_path,
+                old_ml_paths,
+                backend=backend,
+                ed25519_key_path=old_ed_paths or None,
+            )
+            verified_old = True
+            old_verification = {
+                key: verification[key]
+                for key in (
+                    "scheme",
+                    "backend",
+                    "public_key_fingerprint",
+                    "format",
+                    "hybrid",
+                    "ed25519_public_key_fingerprint",
+                )
+                if key in verification
+            }
+        elif not force:
+            raise PQCryptoError(
+                "Work Order is already signed; pass --old-key to verify the previous signature"
+            )
+    signature, fields = _sign_workorder_order(
+        order,
+        order_path.parent,
+        key_path,
+        scheme=scheme,
+        backend=backend,
+        passphrase=passphrase,
+        ed25519_key_path=ed25519_key_path,
+        ed25519_passphrase=ed25519_passphrase,
+        hedged=hedged,
+        require_hybrid=False,
+    )
+    rotated = dict(order)
+    rotated["signature"] = signature
+    _write_json_safe(dest, rotated)
+    report: dict[str, Any] = {
+        "status": "ok",
+        "action": "rekey-workorder",
+        "workorder": str(order_path),
+        "output": str(dest),
+        "in_place": dest == order_path,
+        "previous_signature": previous_info,
+        "old_signature_verified": verified_old,
+        "old_verification": old_verification,
+        "force": bool(force),
+        **fields,
+    }
     return report
 
 

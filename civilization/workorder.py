@@ -263,7 +263,7 @@ def load_work_order(path, check_sources: bool = True) -> dict:
         order = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError as exc:
         raise WorkOrderError([f"Work Order not found: {path}"]) from exc
-    except (json.JSONDecodeError, OSError) as exc:
+    except (ValueError, OSError, RecursionError) as exc:
         raise WorkOrderError([f"Invalid Work Order JSON: {exc}"]) from exc
 
     order_dir = path.resolve().parent if check_sources else None
@@ -418,7 +418,7 @@ def _read_order_object(path) -> dict:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError as exc:
         raise WorkOrderError([f"Work Order not found: {path}"]) from exc
-    except (json.JSONDecodeError, OSError) as exc:
+    except (ValueError, OSError, RecursionError) as exc:
         raise WorkOrderError([f"Invalid Work Order JSON: {exc}"]) from exc
     if not isinstance(data, dict):
         raise WorkOrderError(["Work Order must be a JSON object"])
@@ -570,7 +570,7 @@ def lint_work_order(path: str, check_sources: bool = True) -> dict:
 
     try:
         order = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         report["errors"].append(f"invalid JSON: {exc}")
         report["message"] = "invalid json"
         return report
@@ -616,7 +616,7 @@ def workorder_digest(path) -> str:
         raise WorkOrderError([f"cannot read Work Order for digest: {exc}"]) from exc
     try:
         order = json.loads(raw.decode("utf-8-sig"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise WorkOrderError([f"cannot parse Work Order for digest: {exc}"]) from exc
     if not isinstance(order, dict):
         raise WorkOrderError(["Work Order must be a JSON object"])

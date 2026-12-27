@@ -84,7 +84,7 @@ flowchart TD
 | `civilization/pqc_policy.py` | `[pqc]` config policy validation, contextvar policy scope, fail-closed backend allow/deny rules |
 | `civilization/pqc_backend.py` | Backend discovery/selection (`pqcrypto` -> `oqs` -> `reference`, policy-aware), native adapters, optional `cryptography` X25519/Ed25519/AES-256-GCM helpers, unified primitive API, envelope v1/v2, hedged signing, backend self-test |
 | `civilization/pqc_ops.py` | File-based PQC operations: strict bounded parsing, v1/v2 key files (optional encrypted secret keys, Ed25519 keys), atomic/symlink-safe writes, addresses, file sign/verify (hedged option), envelope encrypt/decrypt, canonical Work Order digest and ML-DSA v1 / hybrid ML-DSA+Ed25519 v2 Work Order signing/verification, multi-key trust-anchor resolution |
-| `civilization/pqc.py` | Quantum-vulnerability scanner (13 heuristic rule families), migration planner, PQC artifact recording, migration Work Order/scaffold/context-pack generator (backend-aware bridge, optional `--sign-key`/`--ed25519-key`/`--hedged`) |
+| `civilization/pqc.py` | Quantum-vulnerability scanner (line rules plus manifest/config/SSH/TLS/JWT/PEM/X.509/OpenSSH detectors), migration planner with effort estimates and Markdown/HTML renderers, CycloneDX CBOM (with dependency graph) and SARIF (`codeFlows`) builders, PQC artifact recording, migration Work Order/scaffold/context-pack generator (backend-aware bridge, optional `--sign-key`/`--ed25519-key`/`--hedged`) |
 | `civilization/loop.py` | One Scout -> filter -> Architect sweep, or a focused-project sweep that skips Scout and processes only the selected repository (and its pipeline when a Work Order exists) |
 | `civilization/memory.py` | Collective memory ledger, per-target artifact sync (including PQC summary), categorized/language-tagged lessons, search and relevance ranking, optional graphify global graph mirror |
 | `civilization/doctor.py` | Environment diagnostics: Python, git, gh, gh auth, graphify, optional container engine, workspace, memory, Work Orders, optional backend-aware quick PQC self-test |
@@ -174,30 +174,40 @@ Orchestrator state machine.
   `custodial_kms` (high), `ecadd`/`ecmul`/`jwt` (medium), and `tls` (low). File/context
   detectors add dependency-manifest inventory (`package.json`, `requirements*.txt`,
   `pyproject.toml`, `Cargo.toml`, `go.mod`, etc. -> `manifest_packages` and
-  `manifest_dependency` findings), SSH config/keys (`ssh_config`), legacy TLS/SSL
+  `manifest_dependency` findings), SSH config/keys (`ssh_config`), PEM X.509
+  certificates/CSRs/CRLs (`x509_certificate`), PEM private keys (`x509_key_material`),
+  OpenSSH private/public key material (`ssh_key_material`; `x509`/`ssh` schemes with
+  `certificate`/`key_material` categories; PEM/OpenSSH body lines are skipped), legacy TLS/SSL
   (`tls_legacy_config`), JWT algorithm config (`jwt_config`) and obsolete draft names
   (`obsolete_hybrid_draft`, `kyber_draft`, `dilithium_draft`). Same-line precedence avoids
-  double counting the same scheme (SSH spans and manifest dependencies win over generic
-  tokens). Findings record file/line/code, category (`blockchain`, `wallet`,
-  `smart_contract`, `custodial_wallet`, `general`, `protocol`, `dependency`), scheme,
-  quantum-broken flag, detail, migration target and recommendation. The report includes
-  counts by scheme/category/severity, `schemes_detected`, `categories_detected`,
-  `manifest_packages`, `quantum_risk` (highest severity or `none`) and
+  double counting the same scheme (key-material lines, SSH spans and manifest dependencies win
+  over generic tokens). Findings record file/line/code, category (`blockchain`, `wallet`,
+  `smart_contract`, `custodial_wallet`, `general`, `protocol`, `dependency`, `certificate`,
+  `key_material`), scheme, quantum-broken flag, detail, migration target and recommendation. The
+  report includes counts by scheme/category/severity, `schemes_detected`,
+  `categories_detected`, `manifest_packages`, `quantum_risk` (highest severity or `none`) and
   `quantum_broken_count`.
 - **Planner** (`pqc.py: plan_migration`): groups findings by scheme, sorts migrations
   critical -> high -> medium -> low, attaches replacement targets (`SCHEME_TO_REPLACEMENT`),
-  per-scheme descriptions and backend-aware code examples, and emits a six-step hybrid
+  per-scheme descriptions and backend-aware code examples, a rough `effort` estimate per
+  migration (`size`, `estimated_hours`, `range_hours`, `basis`) and an `effort_summary`
+  (`total_hours`, `range_hours`, `by_priority`, `by_scheme`, `note`), and emits a six-step hybrid
   transition checklist. Defaults: `ml-dsa-65` for signatures/addresses, `hybrid-kem` for key
   exchange/wrapping plus `recommended_kem_v2: hybrid-kem-v2` and
   `recommended_tls_group: X25519MLKEM768`; `manifest_packages` is copied from the scan.
+  `render_plan_markdown`, `render_plan_html`, `write_plan_markdown` and `write_plan_html`
+  produce the standalone plan reports (`pqc plan --markdown/--html`); effort values are planning
+  aids, not delivery commitments.
 - **CBOM/SARIF and CI gating** (`pqc.py: build_cbom`, `build_sarif`, `fail_on_triggered`):
   `pqc scan`/`pqc plan` can write a CycloneDX 1.6 CBOM (cryptographic-asset components with
-  algorithm/protocol properties and evidence, library components for manifest packages,
-  `CC-PQC-*` vulnerabilities with ratings/affects) and SARIF 2.1.0 (rules, results with
-  severity levels, locations, snippets, partial fingerprints). `--fail-on
-  {never,any,low,medium,high,critical}` exits `1` when any finding meets/exceeds the threshold;
-  outputs are still written and JSON reports include `fail_on`, `failed_on`, `cbom`, `sarif`,
-  `sarif_rules` and `sarif_results`.
+  algorithm/protocol or certificate properties and evidence, library components for manifest
+  packages, `CC-PQC-*` vulnerabilities with ratings/affects, and a `dependencies` graph linking
+  `target` to all components and each library to the scheme assets it provides) and SARIF 2.1.0
+  (rules, results with severity levels, locations, snippets, single-location `codeFlows`,
+  partial fingerprints). `--fail-on {never,any,low,medium,high,critical}` exits `1` when any
+  finding meets/exceeds the threshold; outputs are still written and JSON reports include
+  `fail_on`, `failed_on`, `cbom`, `sarif`, `sarif_rules` and `sarif_results` (plus
+  `markdown`/`html` plan report paths when requested).
 - **Benchmarks** (`pqc_backend.py: benchmark`, CLI `pqc bench`): wall-clock microbenchmark of
   keygen/sign/verify and keygen/encapsulate/decapsulate for selected schemes (`--scheme`
   repeatable, `--iterations` 1..100, `--quick`, `--backend`), reporting mean/total ms and
@@ -234,7 +244,7 @@ Orchestrator state machine.
   single-use `pq-ots`) and optional hedged signing; authenticated JSON envelope
   `encrypt`/`decrypt` (v2 transcript-bound for `hybrid-kem-v2`, v1 backward compatible).
   CLI commands: `pqc backend|keygen|keygen-ed25519|address|sign|verify|encrypt|decrypt|
-  sign-workorder|verify-workorder|selftest|bench|scan|plan|draft|fix`.
+  sign-workorder|rekey-workorder|verify-workorder|selftest|bench|scan|plan|draft|fix`.
 - **Signed Work Orders**: `sign_workorder_file` signs a canonical SHA-256 digest of the Work
   Order (excluding `signature`) plus `from_digests` (SHA-256 of every `from` template) with
   ML-DSA-44/65/87 and context `cloud-civilization/workorder/v1`; `pq-ots` is rejected. With an
@@ -251,6 +261,12 @@ Orchestrator state machine.
   `unverified`. Reports include `workorder_signature`. Verification results include the verified
   `public_key_fingerprint` (and `ed25519_public_key_fingerprint` for v2) plus
   `trusted_key_fingerprints` and `trusted_ed25519_key_fingerprints`.
+  `rekey_workorder_file` (CLI `pqc rekey-workorder`) signs an unsigned Work Order or rotates an
+  existing signature: it verifies the old signature fail-closed against `--old-key` /
+  `--old-ed25519-key` before replacing it (or skips verification with `--force`), supports
+  v1 -> v1, v1 -> hybrid v2 and hybrid v2 -> v2 rotation, writes atomically in place or to
+  `--output` (same directory required when relative `from` templates exist), and reports
+  `previous_signature`, `old_signature_verified`, `old_verification`, `in_place` and `force`.
 - **Reference toolkit** (`pqcrypto.py`): pure-Python, dependency-free implementations of
   ML-KEM-768 (FIPS 203), ML-DSA-44/65/87 (FIPS 204), X25519 (RFC 7748), hybrid X25519+ML-KEM-768
   KEM v1 (`SHA3-256("cloud-civilization/hybrid-kem-v1" || x25519_ss || ml_kem_ss)`) and
@@ -269,16 +285,19 @@ Orchestrator state machine.
   reports backend availability; `drafter.py` includes PQC scan/plan artifacts in the context
   pack and Work Order `context["pqc"]` when present.
 - **Honest limitations**: the pure-Python reference fallback is **not constant-time, not
-  independently audited, and not FIPS/ACVP certified** (a small NIST ACVP FIPS 203/204
-  known-answer vector subset is run as regression testing only). It is for tests, education and
+  independently audited, and not FIPS/ACVP certified** (an expanded NIST ACVP FIPS 203/204
+  known-answer vector subset plus locally generated Wycheproof-style edge tests are run as
+  regression testing only). It is for tests, education and
   migration scaffolding only and must not protect real funds. Native backends (`pqcrypto`/`oqs`)
   are optional and exercised in a separate `native-pqc` CI job, not the default dependency-free
   job; they are not FIPS-validated merely by being installed. Production wallets, custodians and
   chains should use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) and vendor HSM/KMS with
   PQC support. The scanner combines heuristic line regexes with file/context detectors and can
   still miss custom/obfuscated/compiled crypto and flag comments/docs; manifest matching is a
-  name inventory, not a version/vulnerability audit. CBOM/SARIF inherit those limits, and
-  `pqc bench` measures wall-clock Python timings only (not side-channel/constant-time behavior).
+  name inventory, not a version/vulnerability audit. CBOM/SARIF inherit those limits, migration
+  effort values are rough planning heuristics, and `pqc rekey-workorder --force` bypasses
+  old-signature verification by design; `pqc bench` measures wall-clock Python timings only (not
+  side-channel/constant-time behavior).
   See [`PQC.md`](PQC.md).
 
 ### Locks, resume and cleanup
@@ -325,7 +344,7 @@ All generated state lives under the workspace (default: `<repo>/workspace`, or t
 | `<name>-workorder-draft.json` | Draft assistant | Blueprint-derived Work Order skeleton (`files: []`, `commands: []`, `draft: true`, `pr_draft: true`, `context`) |
 | `<name>-context-pack.md` | Draft assistant | Human-readable Markdown context pack (gaps, steps, evidence, lessons, PR feedback, optional PQC context, next steps) |
 | `<name>-pqc-report.json` | PQC (`pqc scan`/`plan`/`draft`/`fix`, or `--output`) | Quantum-vulnerability scan report (risk, counts, findings, schemes, categories, manifest packages, summary) |
-| `<name>-pqc-plan.json` | PQC (`pqc plan`/`draft`/`fix`, or `--output`) | Ordered migration plan (migrations, replacements, priorities, examples, steps, recommended schemes/TLS group, manifest packages) |
+| `<name>-pqc-plan.json` | PQC (`pqc plan`/`draft`/`fix`, or `--output`) | Ordered migration plan (migrations with replacements, priorities, examples and effort estimates, `effort_summary`, steps, recommended schemes/TLS group, manifest packages) |
 | `<name>-pqc/` | PQC (`pqc draft`/`fix`) | Draft migration Work Order (`workorder.json`, optionally ML-DSA signed), backend-aware bridge (`pqc_bridge.py`), `PQC_MIGRATION.md`, `context-pack.md` (or next to `--output`) |
 | `<name>-pr-feedback.json` | Publisher (`feedback`) | PR number/title/state, comments/reviews with author/state/source/body/url, `changes_requested`, counts |
 | `<name>-report.html` | Report / Orchestrator / Publisher | Escaped static HTML report for one target |
@@ -462,7 +481,8 @@ against their targets.
     over automatically.
 13. **PQC and signed Work Orders** (`pqcrypto.py`, `pqc_backend.py`, `pqc_policy.py`, `pqc_ops.py`):
     the pure-Python reference fallback is not constant-time, not independently audited, and not
-    validated against NIST ACVP vectors (the bundled ACVP KAT subset is regression testing only);
+    ACVP/CAVP validated (the bundled NIST ACVP FIPS 203/204 KAT subset and locally generated
+    Wycheproof-style edge tests are regression testing only);
     it is for tests, education and migration scaffolding only and must never protect real funds.
     Optional native backends (`pqcrypto`/PQClean, `oqs`/liboqs) are used when installed and
     allowed by policy; they are exercised by a separate `native-pqc` CI job and are not
@@ -479,7 +499,13 @@ against their targets.
     (`--workorder-pubkey` / `--workorder-ed25519-pubkey`, the env vars, or
     `require_signed_workorders`) and the signature is missing, tampered, hybrid-downgraded, or
     from another key/scheme. Without a trust anchor, signatures are reported as `unverified` and
-    the normal gates remain in force.
+    the normal gates remain in force. `pqc rekey-workorder` rotates the signing key (or adds an
+    Ed25519 component to move v1 -> hybrid v2) only after fail-closed verification of the
+    previous signature unless `--force` is explicit; the old trust anchor must remain in the
+    verification set until rotation completes. The reference primitives are checked against an
+    expanded official NIST ACVP FIPS 203/204 KAT subset and locally generated Wycheproof-style
+    edge-case tests (regression testing only, not certification or proof of side-channel
+    resistance).
 
 ## Error Handling and Exit Codes
 
@@ -492,7 +518,7 @@ against their targets.
 | `orchestrate`, `resume`, `retry` | `0` only for `awaiting_human_approval`; `1` for any other terminal pipeline status or a live lock conflict |
 | `publish` | `0` for a published/dry-run/already-published result; `1` when a gate refuses, a base advanced without `--auto-rebase`, a duplicate PR exists, or a command fails |
 | `draft`, `cleanup`, `report`, `feedback` | `0` on success; `1` on error (missing blueprint, invalid repo name, failed `gh pr view`, etc.) |
-| `pqc` | `scan`, `plan`, `draft`, `fix`, `backend`, `keygen`, `address`, `sign`, `encrypt`, `decrypt`, `sign-workorder`, `bench`: `0` on success; `1` on error (missing path, `draft`/`fix` on a file, invalid output, unavailable/disallowed backend, bad key/envelope, bad bench iterations, etc.). `scan`/`plan` also exit `1` when `--fail-on` is triggered (outputs are still written). `verify`/`verify-workorder`: `0` when valid; `1` when invalid or on error. `selftest`: `0` when all checks pass; `1` when any check fails |
+| `pqc` | `scan`, `plan`, `draft`, `fix`, `backend`, `keygen`, `keygen-ed25519`, `address`, `sign`, `encrypt`, `decrypt`, `sign-workorder`, `rekey-workorder`, `bench`: `0` on success; `1` on error (missing path, `draft`/`fix` on a file, invalid output, unavailable/disallowed backend, bad key/envelope, bad bench iterations, failed old-signature verification on rekey, etc.). `scan`/`plan` also exit `1` when `--fail-on` is triggered (outputs, including `--markdown`/`--html` reports, are still written). `verify`/`verify-workorder`: `0` when valid; `1` when invalid or on error. `selftest`: `0` when all checks pass; `1` when any check fails |
 | `memory` | `0` on success; `1` on error (for example, showing an unknown target) |
 
 With `--json`, structured results are printed to stdout. Log lines go to stderr in JSON mode

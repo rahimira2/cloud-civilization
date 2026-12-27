@@ -6,7 +6,7 @@ order.
 
 ## v0.10 — Trust, quality, and ergonomics
 
-- [ ] Property-based/fuzz tests and bundle-size regression checks
+- [x] Property-based/fuzz tests and bundle-size regression checks
 - [x] Real container-sandbox CI job and coverage configuration
 - [x] `civilization init`, `civilization version`/`--version`, `doctor --fix`
 - [x] Work Order JSON Schema + `workorder schema`, `workorder new`, `workorder diff`
@@ -19,12 +19,13 @@ order.
 
 ## v0.11 — PQC depth and integrations
 
-- [ ] More scanner detectors (X.509 certificates, SSH key material, SBOM inputs)
-- [ ] Migration plan Markdown/HTML renderers and effort estimates
-- [ ] CycloneDX dependency graph + SARIF `codeFlows`
-- [ ] Work Order key rotation helper (`pqc rekey-workorder`)
-- [ ] Expanded ACVP KAT coverage and Wycheproof-style edge vectors
-- [ ] Official GitHub Action for `pqc scan --fail-on`
+- [x] More scanner detectors (X.509 certificates, SSH key material)
+- [ ] SBOM input ingestion (e.g., CycloneDX SBOM inventories)
+- [x] Migration plan Markdown/HTML renderers and effort estimates
+- [x] CycloneDX dependency graph + SARIF `codeFlows`
+- [x] Work Order key rotation helper (`pqc rekey-workorder`)
+- [x] Expanded ACVP KAT coverage and Wycheproof-style edge vectors
+- [x] Official GitHub Action for `pqc scan --fail-on`
 - [ ] Optional `slh-dsa`/`fn-dsa` adapters (behind optional dependencies; never required)
 
 ## v1.0 — Stable contracts

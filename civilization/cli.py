@@ -495,6 +495,8 @@ def build_parser() -> argparse.ArgumentParser:
     pqc_plan.add_argument("--output", help="Write the migration plan JSON to this path")
     pqc_plan.add_argument("--cbom", help="Write a CycloneDX 1.6 CBOM JSON to this path")
     pqc_plan.add_argument("--sarif", help="Write a SARIF 2.1.0 results file to this path")
+    pqc_plan.add_argument("--markdown", help="Write a Markdown migration plan report to this path")
+    pqc_plan.add_argument("--html", help="Write a self-contained HTML migration plan report to this path")
     pqc_plan.add_argument(
         "--fail-on",
         choices=pqc.FAIL_ON_LEVELS,
@@ -701,6 +703,48 @@ def build_parser() -> argparse.ArgumentParser:
         "--hedged",
         action="store_true",
         help="Request hedged (randomized) ML-DSA signing instead of deterministic signing",
+    )
+
+    pqc_rekey_wo = pqc_sub.add_parser(
+        "rekey-workorder",
+        help="Rotate a Work Order's signing key (verifies the old signature before replacing it)",
+    )
+    _add_common_flags(pqc_rekey_wo, suppress=True)
+    pqc_rekey_wo.add_argument("workorder", help="Path to the Work Order JSON file")
+    pqc_rekey_wo.add_argument("--key", required=True, help="New ML-DSA secret key JSON or raw key file")
+    pqc_rekey_wo.add_argument(
+        "--ed25519-key",
+        help="New Ed25519 secret key JSON; produces a hybrid v2 Work Order signature",
+    )
+    pqc_rekey_wo.add_argument(
+        "--old-key",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Old trusted ML-DSA public key JSON used to verify the previous signature (repeatable)",
+    )
+    pqc_rekey_wo.add_argument(
+        "--old-ed25519-key",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Old trusted Ed25519 public key JSON for a previous hybrid v2 signature (repeatable)",
+    )
+    pqc_rekey_wo.add_argument("--scheme", choices=sorted(SCHEME_INFO), help="New key scheme (inferred from key JSON)")
+    pqc_rekey_wo.add_argument("--backend", default="auto", choices=PQC_BACKENDS)
+    pqc_rekey_wo.add_argument(
+        "--hedged",
+        action="store_true",
+        help="Request hedged (randomized) ML-DSA signing instead of deterministic signing",
+    )
+    pqc_rekey_wo.add_argument(
+        "--force",
+        action="store_true",
+        help="Replace an existing signature without verifying it with --old-key",
+    )
+    pqc_rekey_wo.add_argument(
+        "--output",
+        help="Write the rekeyed Work Order to this path instead of updating it in place",
     )
 
     pqc_verify_wo = pqc_sub.add_parser(
@@ -1231,6 +1275,18 @@ def _cmd_pqc(args, logger: Logger) -> int:
                 f"{migration['replacement']} ({migration['finding_count']} hit(s))"
             )
         report = {"status": "ok", "scan": scan_report, "plan": plan}
+        if getattr(args, "markdown", None):
+            markdown_info = pqc.write_plan_markdown(plan, args.markdown)
+            report["markdown"] = _display_path(Path(markdown_info["path"]))
+            logger.info(
+                f"PQC plan Markdown: {markdown_info['bytes']} bytes -> {report['markdown']}"
+            )
+        if getattr(args, "html", None):
+            html_info = pqc.write_plan_html(plan, args.html)
+            report["html"] = _display_path(Path(html_info["path"]))
+            logger.info(
+                f"PQC plan HTML: {html_info['bytes']} bytes -> {report['html']}"
+            )
         if getattr(args, "cbom", None):
             cbom_info = pqc.write_cbom(scan_report, args.cbom)
             report["cbom"] = _display_path(Path(cbom_info["path"]))
@@ -1433,6 +1489,24 @@ def _cmd_pqc(args, logger: Logger) -> int:
             f"PQC Work Order signed: {report['scheme']} with backend={report['backend']} "
             f"fingerprint={report['public_key_fingerprint']} format={report.get('format')} "
             f"hybrid={report.get('hybrid', False)}"
+        )
+    elif args.pqc_command == "rekey-workorder":
+        report = pqc_ops.rekey_workorder_file(
+            args.workorder,
+            args.key,
+            scheme=args.scheme,
+            backend=args.backend,
+            ed25519_key_path=getattr(args, "ed25519_key", None),
+            hedged=getattr(args, "hedged", False),
+            old_key_paths=getattr(args, "old_key", None),
+            old_ed25519_key_paths=getattr(args, "old_ed25519_key", None),
+            force=getattr(args, "force", False),
+            output=getattr(args, "output", None),
+        )
+        logger.info(
+            f"PQC Work Order rekeyed: {report['scheme']} with backend={report['backend']} "
+            f"fingerprint={report['public_key_fingerprint']} format={report.get('format')} "
+            f"old_verified={report.get('old_signature_verified')} -> {report['output']}"
         )
     elif args.pqc_command == "verify-workorder":
         try:

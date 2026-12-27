@@ -21,6 +21,7 @@ candidate to review with the project maintainers, and prefer audited libraries
 from __future__ import annotations
 
 import hashlib
+import html
 import os
 import re
 from dataclasses import dataclass
@@ -50,7 +51,7 @@ SKIP_EXT = {
 QUANTUM_BROKEN = {
     "rsa", "ecdsa", "ed25519", "secp256k1", "ecdh", "dh",
     "bip32", "bip39", "ecrecover", "ecadd", "ecmul", "jwt", "tls", "tls-legacy",
-    "ssh", "custodial",
+    "ssh", "custodial", "x509",
 }
 
 SCHEME_TO_REPLACEMENT = {
@@ -74,6 +75,7 @@ SCHEME_TO_REPLACEMENT = {
     "dilithium-draft": "ML-DSA-65 (FIPS 204)",
     "crypto-dependency": "review/upgrade dependency for PQC support (ML-KEM-768, ML-DSA-65, X25519MLKEM768)",
     "custodial": "hybrid-kem key wrap + HSM/KMS with PQC support",
+    "x509": "reissue certificates/PKI keys with ML-DSA-65 (or hybrid) and migrate trust anchors",
 }
 
 DEFAULT_PRIORITY = {
@@ -97,6 +99,7 @@ DEFAULT_PRIORITY = {
     "dilithium-draft": "medium",
     "crypto-dependency": "medium",
     "custodial": "high",
+    "x509": "high",
 }
 
 # ---------------------------------------------------------------------------
@@ -345,6 +348,22 @@ _SSH_RE = re.compile(
     r"|ssh-rsa\b|rsa-sha2-\d+)"
 )
 
+# X.509 / PEM / OpenSSH key-material detectors. These are intentionally
+# conservative: a matching PEM block or OpenSSH key line is flagged as
+# classical key material, without attempting to parse ASN.1 or attest the
+# actual public-key algorithm inside the file.
+_PEM_CERTIFICATE_RE = re.compile(
+    r"-----BEGIN (?:TRUSTED |X509 )?(?:CERTIFICATE|CERTIFICATE REQUEST|X509 CRL)-----"
+)
+_PEM_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN (?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED) )?PRIVATE KEY-----"
+)
+_OPENSSH_PUBLIC_KEY_RE = re.compile(
+    r"""(?:^|[\s"'])(ssh-rsa|ssh-dss|ecdsa-sha2-nistp(?:256|384|521)|ssh-ed25519)"""
+    r"""\s+[A-Za-z0-9+/]{20,}={0,2}(?=$|[\s"'])""",
+    re.IGNORECASE,
+)
+
 _OBSOLETE_RULES: list[tuple[str, re.Pattern[str], str, str, str]] = [
     (
         "obsolete_hybrid_draft",
@@ -456,13 +475,118 @@ def scan_path(path: str | Path, logger: Logger | None = None) -> dict[str, Any]:
     for file_path, rel, text in _iter_code_files(root):
         files_scanned += 1
         is_manifest = file_path.name.lower() in _MANIFEST_FILES
+        in_pem_block = False
         for lineno, line in enumerate(text.splitlines(), 1):
             code = line.strip()
             line_schemes: set[str] = set()
+            key_material_line = False
+
+            # Skip PEM/OpenSSH private key body lines (base64 payload): they
+            # are not code and could otherwise match token rules by accident.
+            if in_pem_block:
+                if line.lstrip().startswith("-----END "):
+                    in_pem_block = False
+                continue
+
+            # X.509 / PEM / OpenSSH key material takes precedence over the
+            # generic token and SSH-config rules on the same line (for example
+            # "BEGIN RSA PRIVATE KEY" must not also count as an RSA token).
+            pem_cert = _PEM_CERTIFICATE_RE.search(line)
+            pem_key = _PEM_PRIVATE_KEY_RE.search(line)
+            openssh_pub = _OPENSSH_PUBLIC_KEY_RE.search(line)
+            if pem_cert or pem_key:
+                if (
+                    code.startswith("-----BEGIN ")
+                    and code.endswith("-----")
+                    and "-----END " not in code
+                ):
+                    in_pem_block = True
+            if pem_cert:
+                key_material_line = True
+                line_schemes.add("x509")
+                findings.append(
+                    PQCFinding(
+                        file=rel,
+                        line=lineno,
+                        scheme="x509",
+                        category="certificate",
+                        severity="high",
+                        quantum_risk="high",
+                        message=f"x509_certificate detected on line {lineno}: {code[:120]}",
+                        recommendation=(
+                            "Inventory this X.509 certificate or CSR and reissue it with "
+                            "ML-DSA-65 (or hybrid) signatures; migrate trust anchors and CRLs."
+                        ),
+                        migration_target=SCHEME_TO_REPLACEMENT["x509"],
+                        code=code,
+                        rule="x509_certificate",
+                        detail=pem_cert.group(0),
+                    )
+                )
+            elif pem_key:
+                key_material_line = True
+                detail = pem_key.group(0)
+                if "OPENSSH" in detail:
+                    scheme = "ssh"
+                    rule = "ssh_key_material"
+                    category = "key_material"
+                    recommendation = (
+                        "Rotate this OpenSSH private key to ML-DSA-65 and prefer "
+                        "mlkem768x25519-sha256 key exchange where supported."
+                    )
+                else:
+                    scheme = "x509"
+                    rule = "x509_key_material"
+                    category = "key_material"
+                    recommendation = (
+                        "Replace this PEM/PKCS#8 private key with ML-DSA-65 (signing) or "
+                        "ML-KEM-768 / hybrid-kem-v2 (key agreement) key material; rotate keys "
+                        "that may have been exposed."
+                    )
+                line_schemes.add(scheme)
+                findings.append(
+                    PQCFinding(
+                        file=rel,
+                        line=lineno,
+                        scheme=scheme,
+                        category=category,
+                        severity="high",
+                        quantum_risk="high",
+                        message=f"{rule} detected on line {lineno}: {code[:120]}",
+                        recommendation=recommendation,
+                        migration_target=SCHEME_TO_REPLACEMENT[scheme],
+                        code=code,
+                        rule=rule,
+                        detail=detail,
+                    )
+                )
+            elif openssh_pub:
+                key_material_line = True
+                key_type = openssh_pub.group(1).lower()
+                line_schemes.add("ssh")
+                findings.append(
+                    PQCFinding(
+                        file=rel,
+                        line=lineno,
+                        scheme="ssh",
+                        category="key_material",
+                        severity="high",
+                        quantum_risk="high",
+                        message=f"ssh_key_material detected on line {lineno}: {code[:120]}",
+                        recommendation=(
+                            "Rotate this OpenSSH public key to ML-DSA-65 and remove "
+                            "ssh-rsa/ssh-dss/ecdsa-* authorized keys after migration."
+                        ),
+                        migration_target=SCHEME_TO_REPLACEMENT["ssh"],
+                        code=code,
+                        rule="ssh_key_material",
+                        detail=key_type,
+                    )
+                )
 
             # SSH config/key algorithm references take precedence over generic
             # token rules on the same span (e.g. "ssh-rsa" is an SSH finding).
-            ssh_match = _SSH_RE.search(line)
+            ssh_match = None if key_material_line else _SSH_RE.search(line)
             if ssh_match:
                 line_schemes.add("ssh")
                 findings.append(
@@ -520,6 +644,8 @@ def scan_path(path: str | Path, logger: Logger | None = None) -> dict[str, Any]:
                     )
 
             for rule_name, pattern, category, scheme, severity, risk, recommendation, migration in _RULES:
+                if key_material_line:
+                    break
                 match = pattern.search(line)
                 if not match:
                     continue
@@ -686,6 +812,78 @@ def scan_path(path: str | Path, logger: Logger | None = None) -> dict[str, Any]:
 # Migration planner
 # ---------------------------------------------------------------------------
 
+# Rough effort model for migration planning. These numbers are planning aids
+# (hours of engineering work), not delivery commitments; they scale priority
+# and category impact and add a small increment per additional finding.
+_EFFORT_BASE_HOURS = {"critical": 40, "high": 24, "medium": 12, "low": 4}
+_EFFORT_CATEGORY_MULTIPLIER = {
+    "blockchain": 1.5,
+    "custodial_wallet": 2.0,
+    "smart_contract": 2.0,
+    "wallet": 1.5,
+    "protocol": 1.5,
+    "certificate": 1.0,
+    "key_material": 1.0,
+    "general": 1.0,
+    "dependency": 0.5,
+}
+
+
+def _estimate_effort(priority: str, categories: list[str], finding_count: int) -> dict[str, Any]:
+    base = _EFFORT_BASE_HOURS.get(priority, 12)
+    multiplier = max(
+        (_EFFORT_CATEGORY_MULTIPLIER.get(category, 1.0) for category in categories),
+        default=1.0,
+    )
+    extra = min(max(int(finding_count) - 1, 0), 10) * 1.0
+    hours = max(1, int(round(base * multiplier + extra)))
+    low = max(1, int(round(hours * 0.7)))
+    high = max(low, int(round(hours * 1.5)))
+    if hours <= 8:
+        size = "small"
+    elif hours <= 24:
+        size = "medium"
+    elif hours <= 60:
+        size = "large"
+    else:
+        size = "very-large"
+    return {
+        "size": size,
+        "estimated_hours": hours,
+        "range_hours": [low, high],
+        "basis": (
+            f"priority={priority}, categories={','.join(sorted(categories)) or 'general'}, "
+            f"findings={finding_count}"
+        ),
+    }
+
+
+def _build_effort_summary(migrations: list[dict[str, Any]]) -> dict[str, Any]:
+    by_priority: dict[str, int] = {}
+    by_scheme: dict[str, int] = {}
+    total_low = 0
+    total_high = 0
+    for migration in migrations:
+        effort = migration.get("effort") or {}
+        hours = int(effort.get("estimated_hours", 0))
+        low, high = effort.get("range_hours") or [hours, hours]
+        total_low += int(low)
+        total_high += int(high)
+        priority = str(migration.get("priority") or "medium")
+        by_priority[priority] = by_priority.get(priority, 0) + hours
+        by_scheme[str(migration.get("scheme") or "unknown")] = hours
+    return {
+        "total_hours": sum(by_scheme.values()),
+        "range_hours": [total_low, total_high],
+        "by_priority": by_priority,
+        "by_scheme": by_scheme,
+        "note": (
+            "Rough planning estimate in engineering hours based on priority, category impact, "
+            "and finding count. Not a delivery commitment; validate with maintainers."
+        ),
+    }
+
+
 def plan_migration(scan_report: dict[str, Any]) -> dict[str, Any]:
     """Turn a scan report into an ordered post-quantum migration plan."""
     findings = scan_report.get("findings") or []
@@ -701,6 +899,7 @@ def plan_migration(scan_report: dict[str, Any]) -> dict[str, Any]:
         replacement = SCHEME_TO_REPLACEMENT.get(scheme, "review manually")
         priority = DEFAULT_PRIORITY.get(scheme, "medium")
         scheme_findings = [f for f in findings if f["scheme"] == scheme]
+        categories = sorted({f["category"] for f in scheme_findings})
         migrations.append(
             {
                 "scheme": scheme,
@@ -708,12 +907,13 @@ def plan_migration(scan_report: dict[str, Any]) -> dict[str, Any]:
                 "priority": priority,
                 "quantum_broken": scheme in QUANTUM_BROKEN,
                 "finding_count": len(scheme_findings),
-                "categories": sorted({f["category"] for f in scheme_findings}),
+                "categories": categories,
                 "description": (
                     f"Replace {scheme} usage ({len(scheme_findings)} hit(s)) with "
                     f"{replacement}."
                 ),
                 "example": _migration_example(scheme, replacement),
+                "effort": _estimate_effort(priority, categories, len(scheme_findings)),
             }
         )
 
@@ -728,6 +928,7 @@ def plan_migration(scan_report: dict[str, Any]) -> dict[str, Any]:
         "schemes_detected": schemes,
         "manifest_packages": scan_report.get("manifest_packages", []),
         "migrations": migrations,
+        "effort_summary": _build_effort_summary(migrations),
         "recommended_address_scheme": "ml-dsa-65",
         "recommended_kem": "hybrid-kem",
         "recommended_kem_v2": "hybrid-kem-v2",
@@ -831,6 +1032,11 @@ def _migration_example(scheme: str, replacement: str) -> str:
             "# Inventory crypto dependency usage and upgrade to versions exposing\n"
             "# ML-KEM-768, ML-DSA-65, X25519MLKEM768 and hybrid APIs; re-scan after upgrade"
         ),
+        "x509": (
+            "# Reissue X.509 certificates/CSRs with ML-DSA-65 (or hybrid) keys and signatures\n"
+            "# Inventory PEM keys, rotate exposed private keys, and update trust anchors/CRLs\n"
+            "# Keep classical + PQ trust paths during the transition"
+        ),
     }
     return examples.get(scheme, "Review and replace with a post-quantum alternative.")
 
@@ -850,6 +1056,237 @@ def _plan_steps(migrations: list[dict[str, Any]]) -> list[str]:
     steps.append("5. Wrap custodial keys with hybrid-kem-v2 (X25519 + ML-KEM-768) envelopes.")
     steps.append("6. Test round-trip, tamper rejection, and determinism before mainnet.")
     return steps
+
+
+def _plan_step_text(step: str) -> str:
+    return re.sub(r"^\s*\d+\.\s*", "", str(step)).strip()
+
+
+def _md_cell(value: Any) -> str:
+    return str(value).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
+def render_plan_markdown(plan: dict[str, Any]) -> str:
+    """Render a migration plan dict as standalone Markdown."""
+    migrations = list(plan.get("migrations") or [])
+    effort = plan.get("effort_summary") or {}
+    range_hours = effort.get("range_hours") or [0, 0]
+    schemes = plan.get("schemes_detected") or []
+    lines: list[str] = [
+        "# Post-Quantum Migration Plan",
+        "",
+        f"- **Quantum risk:** `{plan.get('quantum_risk', 'none')}`",
+        f"- **Findings:** {plan.get('total_findings', 0)} "
+        f"({plan.get('quantum_broken_count', 0)} quantum-broken)",
+        f"- **Schemes:** {', '.join(f'`{s}`' for s in schemes) if schemes else 'none'}",
+        f"- **Estimated effort:** ~{effort.get('total_hours', 0)} h "
+        f"(range {range_hours[0]}-{range_hours[1]} h) — rough planning estimate",
+        f"- **Planned at:** {plan.get('planned_at', '-')}",
+        "",
+        "## Migrations",
+        "",
+    ]
+    if not migrations:
+        lines += ["No quantum-vulnerable schemes were detected; no migration is required.", ""]
+    else:
+        lines += [
+            "| Priority | Scheme | Findings | Replacement | Effort (h) |",
+            "| :--- | :--- | ---: | :--- | ---: |",
+        ]
+        for migration in migrations:
+            item_effort = migration.get("effort") or {}
+            lines.append(
+                "| {priority} | `{scheme}` | {count} | {replacement} | {hours} |".format(
+                    priority=_md_cell(migration.get("priority", "")),
+                    scheme=_md_cell(migration.get("scheme", "")),
+                    count=migration.get("finding_count", 0),
+                    replacement=_md_cell(migration.get("replacement", "")),
+                    hours=item_effort.get("estimated_hours", 0),
+                )
+            )
+        lines.append("")
+        lines += ["## Migration details", ""]
+        for index, migration in enumerate(migrations, 1):
+            item_effort = migration.get("effort") or {}
+            item_range = item_effort.get("range_hours") or [0, 0]
+            categories = ", ".join(migration.get("categories") or []) or "-"
+            lines += [
+                f"### {index}. `{migration.get('scheme', '')}` ({migration.get('priority', '')})",
+                "",
+                f"- **Replacement:** {migration.get('replacement', '')}",
+                f"- **Categories:** {categories}",
+                f"- **Findings:** {migration.get('finding_count', 0)}",
+                f"- **Effort:** {item_effort.get('estimated_hours', 0)} h "
+                f"(range {item_range[0]}-{item_range[1]} h, size {item_effort.get('size', '-')})",
+                f"- **Estimate basis:** {item_effort.get('basis', '-')}",
+                f"- **Quantum broken:** {'yes' if migration.get('quantum_broken') else 'no'}",
+                "",
+                str(migration.get("description") or ""),
+                "",
+                "```python",
+                str(migration.get("example") or "").rstrip(),
+                "```",
+                "",
+            ]
+    effort_priority = effort.get("by_priority") or {}
+    if migrations and effort_priority:
+        lines += ["### Effort by priority", ""]
+        for priority, hours in effort_priority.items():
+            lines.append(f"- **{priority}:** {hours} h")
+        lines.append("")
+    lines += ["## Migration steps", ""]
+    for step in plan.get("steps") or []:
+        lines.append(f"- {_plan_step_text(step)}")
+    lines.append("")
+    manifest_packages = plan.get("manifest_packages") or []
+    if manifest_packages:
+        lines += ["## Manifest dependencies", ""]
+        for package in manifest_packages:
+            lines.append(f"- `{package}`")
+        lines.append("")
+    lines += [
+        "## Notes and limitations",
+        "",
+        f"- {plan.get('note', '')}",
+        f"- {effort.get('note', '')}",
+        "- Scanner findings are pattern-based; validate each migration with the project maintainers "
+        "and use audited PQC libraries, HSM/KMS, or vendor-supported implementations in production.",
+        "",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def render_plan_html(plan: dict[str, Any]) -> str:
+    """Render a migration plan dict as a self-contained HTML document."""
+    esc = lambda value: html.escape(str(value), quote=True)  # noqa: E731
+    migrations = list(plan.get("migrations") or [])
+    effort = plan.get("effort_summary") or {}
+    range_hours = effort.get("range_hours") or [0, 0]
+    schemes = plan.get("schemes_detected") or []
+    parts: list[str] = [
+        "<!DOCTYPE html>",
+        '<html lang="en">',
+        "<head>",
+        '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        f"<title>Post-Quantum Migration Plan — {esc(plan.get('quantum_risk', 'none'))} risk</title>",
+        "<style>",
+        "body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:980px;"
+        "margin:2rem auto;padding:0 1rem;line-height:1.5;color:#1f2933}",
+        "h1,h2,h3{line-height:1.25}table{border-collapse:collapse;width:100%;margin:1rem 0}",
+        "th,td{border:1px solid #cbd2d9;padding:.4rem .55rem;text-align:left;vertical-align:top}",
+        "th{background:#f0f4f8}code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}",
+        "pre{background:#f0f4f8;padding:.8rem;overflow:auto;border-radius:6px}",
+        ".muted{color:#52606d}.badge{display:inline-block;padding:.1rem .45rem;border-radius:999px;"
+        "background:#e4e7eb;font-size:.85em}",
+        "</style>",
+        "</head>",
+        "<body>",
+        "<h1>Post-Quantum Migration Plan</h1>",
+        '<p class="muted">',
+        f"<strong>Quantum risk:</strong> {esc(plan.get('quantum_risk', 'none'))} &middot; "
+        f"<strong>Findings:</strong> {esc(plan.get('total_findings', 0))} "
+        f"({esc(plan.get('quantum_broken_count', 0))} quantum-broken) &middot; "
+        f"<strong>Estimated effort:</strong> ~{esc(effort.get('total_hours', 0))} h "
+        f"(range {esc(range_hours[0])}-{esc(range_hours[1])} h, rough estimate) &middot; "
+        f"<strong>Planned at:</strong> {esc(plan.get('planned_at', '-'))}",
+        "</p>",
+        "<p><strong>Schemes:</strong> "
+        + (", ".join(f"<code>{esc(scheme)}</code>" for scheme in schemes) if schemes else "none")
+        + "</p>",
+        "<h2>Migrations</h2>",
+    ]
+    if not migrations:
+        parts.append("<p>No quantum-vulnerable schemes were detected; no migration is required.</p>")
+    else:
+        parts += [
+            "<table>",
+            "<thead><tr><th>Priority</th><th>Scheme</th><th>Findings</th>"
+            "<th>Replacement</th><th>Effort (h)</th></tr></thead>",
+            "<tbody>",
+        ]
+        for migration in migrations:
+            item_effort = migration.get("effort") or {}
+            parts.append(
+                "<tr><td>{}</td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
+                    esc(migration.get("priority", "")),
+                    esc(migration.get("scheme", "")),
+                    esc(migration.get("finding_count", 0)),
+                    esc(migration.get("replacement", "")),
+                    esc(item_effort.get("estimated_hours", 0)),
+                )
+            )
+        parts += ["</tbody>", "</table>", "<h2>Migration details</h2>"]
+        for index, migration in enumerate(migrations, 1):
+            item_effort = migration.get("effort") or {}
+            item_range = item_effort.get("range_hours") or [0, 0]
+            categories = ", ".join(migration.get("categories") or []) or "-"
+            parts += [
+                f"<h3>{index}. <code>{esc(migration.get('scheme', ''))}</code> "
+                f"<span class=\"badge\">{esc(migration.get('priority', ''))}</span></h3>",
+                "<ul>",
+                f"<li><strong>Replacement:</strong> {esc(migration.get('replacement', ''))}</li>",
+                f"<li><strong>Categories:</strong> {esc(categories)}</li>",
+                f"<li><strong>Findings:</strong> {esc(migration.get('finding_count', 0))}</li>",
+                f"<li><strong>Effort:</strong> {esc(item_effort.get('estimated_hours', 0))} h "
+                f"(range {esc(item_range[0])}-{esc(item_range[1])} h, "
+                f"size {esc(item_effort.get('size', '-'))})</li>",
+                f"<li><strong>Estimate basis:</strong> {esc(item_effort.get('basis', '-'))}</li>",
+                f"<li><strong>Quantum broken:</strong> "
+                f"{'yes' if migration.get('quantum_broken') else 'no'}</li>",
+                "</ul>",
+                f"<p>{esc(migration.get('description', ''))}</p>",
+                f"<pre><code>{esc(str(migration.get('example') or '').rstrip())}</code></pre>",
+            ]
+        effort_priority = effort.get("by_priority") or {}
+        if effort_priority:
+            parts.append("<h3>Effort by priority</h3>")
+            parts.append("<ul>")
+            for priority, hours in effort_priority.items():
+                parts.append(f"<li><strong>{esc(priority)}:</strong> {esc(hours)} h</li>")
+            parts.append("</ul>")
+    parts += ["<h2>Migration steps</h2>", "<ol>"]
+    for step in plan.get("steps") or []:
+        parts.append(f"<li>{esc(_plan_step_text(step))}</li>")
+    parts.append("</ol>")
+    manifest_packages = plan.get("manifest_packages") or []
+    if manifest_packages:
+        parts.append("<h2>Manifest dependencies</h2>")
+        parts.append("<ul>")
+        for package in manifest_packages:
+            parts.append(f"<li><code>{esc(package)}</code></li>")
+        parts.append("</ul>")
+    parts += [
+        "<h2>Notes and limitations</h2>",
+        "<ul>",
+        f"<li>{esc(plan.get('note', ''))}</li>",
+        f"<li>{esc(effort.get('note', ''))}</li>",
+        "<li>Scanner findings are pattern-based; validate each migration with the project "
+        "maintainers and use audited PQC libraries, HSM/KMS, or vendor-supported implementations "
+        "in production.</li>",
+        "</ul>",
+        "</body>",
+        "</html>",
+    ]
+    return "\n".join(parts) + "\n"
+
+
+def write_plan_markdown(plan: dict[str, Any], path: str | Path) -> dict[str, Any]:
+    """Write a Markdown migration plan report and return a summary."""
+    text = render_plan_markdown(plan)
+    target = Path(path).expanduser().resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8", newline="\n")
+    return {"path": str(target), "bytes": len(text.encode("utf-8"))}
+
+
+def write_plan_html(plan: dict[str, Any], path: str | Path) -> dict[str, Any]:
+    """Write a self-contained HTML migration plan report and return a summary."""
+    text = render_plan_html(plan)
+    target = Path(path).expanduser().resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8", newline="\n")
+    return {"path": str(target), "bytes": len(text.encode("utf-8"))}
 
 
 # ---------------------------------------------------------------------------
@@ -1261,6 +1698,7 @@ _CBOM_SCHEME_META: dict[str, dict[str, Any]] = {
     "tls": {"assetType": "protocol", "protocolType": "tls", "quantum": 0},
     "tls-legacy": {"assetType": "protocol", "protocolType": "tls", "quantum": 0},
     "ssh": {"assetType": "protocol", "protocolType": "ssh", "quantum": 0},
+    "x509": {"assetType": "certificate", "quantum": 0},
 }
 
 
@@ -1278,6 +1716,15 @@ def _crypto_properties(scheme: str) -> dict[str, Any]:
         return {
             "assetType": "protocol",
             "protocolProperties": {"type": meta.get("protocolType", "other")},
+        }
+    if meta["assetType"] == "certificate":
+        return {
+            "assetType": "certificate",
+            "certificateProperties": {
+                "subjectName": "x509 certificate/key material",
+                "certificateFormat": "X.509",
+                "certificateExtension": "pem",
+            },
         }
     return {
         "assetType": "algorithm",
@@ -1403,6 +1850,27 @@ def build_cbom(scan_report: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
+    asset_refs = sorted(_scheme_bom_ref(scheme) for scheme in by_scheme)
+    library_refs = sorted(f"library:{package}" for package in manifest_packages)
+    asset_ref_set = set(asset_refs)
+    dependencies: list[dict[str, Any]] = []
+    if components:
+        dependencies.append(
+            {"ref": "target", "dependsOn": sorted(asset_ref_set | set(library_refs))}
+        )
+        for package in manifest_packages:
+            ref = f"library:{package}"
+            provides = sorted(
+                {
+                    _scheme_bom_ref(str(item.get("scheme") or "unknown"))
+                    for item in package_occurrences.get(package, [])
+                    if item.get("scheme")
+                }
+                & asset_ref_set
+            )
+            if provides:
+                dependencies.append({"ref": ref, "dependsOn": provides})
+
     target_name = Path(scanned).name or "target"
     return {
         "bomFormat": "CycloneDX",
@@ -1432,6 +1900,7 @@ def build_cbom(scan_report: dict[str, Any]) -> dict[str, Any]:
             ],
         },
         "components": components,
+        "dependencies": dependencies,
         "vulnerabilities": vulnerabilities,
     }
 
@@ -1490,22 +1959,40 @@ def build_sarif(scan_report: dict[str, Any]) -> dict[str, Any]:
         fingerprint = hashlib.sha256(
             f"{file_uri}:{line}:{rule_id}:{code}".encode("utf-8")
         ).hexdigest()
+        physical_location = {
+            "artifactLocation": {"uri": file_uri, "uriBaseId": "%SRCROOT%"},
+            "region": {
+                "startLine": line,
+                "startColumn": 1,
+                "snippet": {"text": code},
+            },
+        }
         results.append(
             {
                 "ruleId": rule_id,
                 "ruleIndex": rule_indices[rule_id],
                 "level": _SARIF_LEVEL.get(str(finding.get("severity") or ""), "warning"),
                 "message": {"text": str(finding.get("message") or rule_id)},
-                "locations": [
+                "locations": [{"physicalLocation": physical_location}],
+                "codeFlows": [
                     {
-                        "physicalLocation": {
-                            "artifactLocation": {"uri": file_uri, "uriBaseId": "%SRCROOT%"},
-                            "region": {
-                                "startLine": line,
-                                "startColumn": 1,
-                                "snippet": {"text": code},
-                            },
-                        }
+                        "threadFlows": [
+                            {
+                                "locations": [
+                                    {
+                                        "location": {
+                                            "physicalLocation": physical_location,
+                                            "message": {
+                                                "text": (
+                                                    f"{rule_id}: "
+                                                    f"{finding.get('message') or rule_id}"
+                                                )
+                                            },
+                                        }
+                                    }
+                                ]
+                            }
+                        ]
                     }
                 ],
                 "partialFingerprints": {"cloudCivilizationFindingV1": fingerprint},

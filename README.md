@@ -78,7 +78,7 @@ Cloud Civilization is an experimental multi-agent repair pipeline plus a determi
 - **PQC policy and hardening** — `[pqc]` configuration (`require_native_backend`, `allowed_backends`, `require_signed_workorders`, `allow_reference_dem`, `allow_pq_ots`), global `--require-native` / `--allow-reference` overrides, fail-closed backend resolution, strict bounded JSON/base64 parsing, atomic symlink-safe writes, and optional encrypted v2 key files (`scrypt`/Argon2id + AES-256-GCM, passphrase via `CLOUD_CIVILIZATION_KEY_PASSPHRASE`).
 - **Hybrid KEM v2 and envelope v2** — `hybrid-kem-v2` uses an X-Wing-style transcript-binding combiner with weak-X25519 rejection (address version 7); envelope v2 binds version, scheme, backend, AEAD, KDF, recipient fingerprint, ephemeral key, and KEM ciphertext; v1 envelopes still decrypt.
 - **Hybrid Work Order signatures and hedged signing** — `pqc keygen-ed25519`, `cloud-civilization/workorder-signature/v2` with ML-DSA + Ed25519 over the same digest, repeatable ML-DSA/Ed25519 trust anchors for key rotation, fail-closed hybrid enforcement and v1 downgrade rejection; `--hedged` randomized ML-DSA signing with honest reporting.
-- **Vector and differential testing** — a small NIST ACVP FIPS 203/204 known-answer vector subset (`tests/vectors/acvp_kat.json`) and cross-backend differential tests run in a separate `native-pqc` CI job; this is regression testing, **not** ACVP/CAVP certification.
+- **Vector and differential testing** — an expanded subset of NIST ACVP FIPS 203/204 known-answer vectors (`tests/vectors/acvp_kat.json`), locally generated Wycheproof-style edge tests, and cross-backend differential tests run in a separate `native-pqc` CI job; this is regression testing, **not** ACVP/CAVP certification.
 - **Richer scanner and CI artifacts** — dependency-manifest inventory, SSH config/key, legacy TLS/SSL, classical JWT algorithm config, and obsolete draft PQC name detectors; CycloneDX 1.6 CBOM (`--cbom`), SARIF 2.1.0 (`--sarif`), and `--fail-on` severity gating on `pqc scan`/`pqc plan`.
 - **Benchmarks** — `pqc bench` wall-clock microbenchmarks for keygen/sign/verify and KEM operations (not a side-channel or constant-time evaluation).
 - **Release automation** — tag-triggered or manually dispatched release workflow with verification, wheel/sdist smoke tests, provenance attestation, PyPI publishing (Trusted Publishing or `PYPI_API_TOKEN` fallback), and GitHub Release assets.
@@ -429,7 +429,7 @@ Memory lives in `memory/civilization-memory.json` and `memory/LESSONS.md` (overr
 | `cleanup` | Remove sandboxes, stale locks, and `*.tmp` files for all or one target (`--stale-seconds`) |
 | `loop` | Run one Scout sweep, or process the focused project (`--limit`, `--max-targets`, `--max-size-kb`, `--query`, `--only`, `--no-focus`, `--parallel N`) |
 | `focus` | Show, set, or clear the persisted single-project focus (`--name`, `--clear`) |
-| `pqc` | Post-quantum toolkit: `scan`, `plan`, `draft`/`fix`, `bench`, `backend`, `selftest`, `keygen`, `keygen-ed25519`, `address`, `sign`, `verify`, `encrypt`, `decrypt`, `sign-workorder`, `verify-workorder` |
+| `pqc` | Post-quantum toolkit: `scan`, `plan`, `draft`/`fix`, `bench`, `backend`, `selftest`, `keygen`, `keygen-ed25519`, `address`, `sign`, `verify`, `encrypt`, `decrypt`, `sign-workorder`, `rekey-workorder`, `verify-workorder` |
 | `memory` | Collective memory: `summary`, `show`, `search`, `add-lesson`, `sync`, `sync-all` |
 | `doctor` | Toolchain, authentication, workspace, memory, Work Order, and quick PQC diagnostics (`--fix` for safe repairs) |
 | `completion` | Print or write (`--output`) a shell completion script (`bash`, `zsh`, `powershell`) |
@@ -596,7 +596,7 @@ A **Work Order** is the auditable contract between an author and the determinist
 `pqc` is a deterministic, workspace-aware toolkit for blockchains, non-wallets/custodial wallets, smart contracts, and general codebases. It does not change the pipeline state machine; PQC artifacts are advisory and still pass through Builder, Reviewer, and the human gate.
 
 > [!WARNING]
-> **The pure-Python reference toolkit in [`civilization/pqcrypto.py`](civilization/pqcrypto.py) is for tests, education, and migration scaffolding. It is NOT constant-time, has NOT been independently audited, and is NOT FIPS/ACVP certified.** The test suite runs a small subset of NIST ACVP FIPS 203/204 known-answer vectors (`tests/vectors/acvp_kat.json`) as regression checks — not full ACVP/CAVP validation. **Do NOT use the reference implementation to protect real funds.** Optional native backends (`pqcrypto`/PQClean, `oqs`/liboqs) are not FIPS-validated merely by being installed. Use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) or a vendor HSM/KMS with FIPS 203/204 support in production.
+> **The pure-Python reference toolkit in [`civilization/pqcrypto.py`](civilization/pqcrypto.py) is for tests, education, and migration scaffolding. It is NOT constant-time, has NOT been independently audited, and is NOT FIPS/ACVP certified.** The test suite runs an expanded subset of NIST ACVP FIPS 203/204 known-answer vectors (`tests/vectors/acvp_kat.json`) and locally generated Wycheproof-style edge tests as regression checks — not full ACVP/CAVP validation or a conformance suite. **Do NOT use the reference implementation to protect real funds.** Optional native backends (`pqcrypto`/PQClean, `oqs`/liboqs) are not FIPS-validated merely by being installed. Use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) or a vendor HSM/KMS with FIPS 203/204 support in production.
 
 ### PQC at a Glance
 
@@ -629,6 +629,7 @@ python -m civilization pqc decrypt --key keys/vault.secret.json --input envelope
 python -m civilization pqc scan <path> --output report.json \
   --cbom cbom.json --sarif results.sarif --fail-on never --json
 python -m civilization pqc plan <path> --output plan.json \
+  --markdown plan.md --html plan.html \
   --cbom cbom.json --sarif results.sarif --fail-on high --json
 python -m civilization pqc bench --quick --json
 
@@ -640,6 +641,9 @@ python -m civilization pqc sign-workorder workorder.json \
   --key keys/wallet.secret.json --ed25519-key keys/signer-ed.secret.json --json
 python -m civilization pqc verify-workorder workorder.json \
   --key keys/wallet.public.json --ed25519-key keys/signer-ed.public.json --json
+python -m civilization pqc rekey-workorder workorder.json \
+  --key keys/new-wallet.secret.json --ed25519-key keys/new-signer-ed.secret.json \
+  --old-key keys/wallet.public.json --old-ed25519-key keys/signer-ed.public.json --json
 ```
 
 All subcommands accept `--json`; errors exit `1` and emit `{"status": "error" | "invalid", ...}`. `pqc scan` and `pqc plan` also exit `1` when `--fail-on` is triggered while still writing outputs.
@@ -987,10 +991,10 @@ All generated state lives under the workspace (default `<repo>/workspace/`, or `
 │   ├── WORK_ORDER.md          # Work Order schema, execution semantics, examples
 │   └── UPGRADE.md             # Version upgrade guide
 ├── tools/fix_workorder.py     # Inline `from` templates into a self-contained Work Order
-├── tests/                     # 324-test pytest suite (unit + end-to-end with local git repos)
-│   └── vectors/acvp_kat.json  # Small FIPS 203/204 ACVP KAT subset for regression tests
+├── tests/                     # pytest suite (unit, property/fuzz, bundle-size, rule-coverage, end-to-end)
+│   └── vectors/acvp_kat.json  # NIST FIPS 203/204 ACVP KAT subset for regression tests
 ├── .github/workflows/
-│   ├── ci.yml                 # Lint + docs checks + tests on Ubuntu/Windows, Python 3.10/3.12
+│   ├── ci.yml                 # Lint + docs checks + tests across 3 OS x 4 Python versions
 │   └── release.yml            # Tag verify, build/smoke-test, attest, PyPI publish, GitHub release
 ├── pyproject.toml             # Packaging, extras, console script, ruff/pytest config
 ├── CHANGELOG.md               # Version history
@@ -1093,7 +1097,7 @@ pytest -q
 python -m civilization doccheck
 ```
 
-The suite contains 324 tests at v0.9.0, including unit tests and end-to-end tests built on synthetic local Git repositories. Tests needing optional packages use `pytest.importorskip` or `skipif` and skip automatically.
+The suite includes unit, property-based/fuzz, bundle-size and rule-coverage tests plus end-to-end tests built on synthetic local Git repositories. Tests needing optional packages use `pytest.importorskip` or `skipif` and skip automatically.
 
 To simulate dependency-free CI locally, use a clean virtual environment with only `.[dev]` installed (no `pqcrypto`, `cryptography`, or `oqs`); the full suite must pass there. `ruff` uses line length 120 and rules `E`, `F`, `I`, `W`, `B`.
 
@@ -1102,10 +1106,10 @@ To simulate dependency-free CI locally, use a clean virtual environment with onl
 | Job | Runner matrix | Installs | Runs |
 | :--- | :--- | :--- | :--- |
 | `test` | Ubuntu + Windows + macOS × Python 3.10, 3.12, 3.13, 3.14 | `pip install -e ".[dev]"` only | `ruff check .`, `python -m civilization doccheck`, `coverage run -m pytest -q`, `coverage report -m`, coverage XML artifact upload |
-| `native-pqc` | Ubuntu + Windows × Python 3.12 | `pip install -e ".[dev,pqc,crypto]"` | asserts default backend is native (`pqcrypto` or `oqs`), runs ACVP KAT + differential + backend + hardening tests, runs `pqc selftest --backend auto --json` |
+| `native-pqc` | Ubuntu + Windows × Python 3.12 | `pip install -e ".[dev,pqc,crypto]"` | asserts default backend is native (`pqcrypto` or `oqs`), runs ACVP KAT + edge-case + differential + backend + hardening tests, runs `pqc selftest --backend auto --json` |
 | `container-sandbox` | Ubuntu × Python 3.12 | `pip install -e ".[dev]"` + `docker pull python:3.12-slim` | real Docker sandbox integration tests (`CIVILIZATION_TEST_CONTAINERS=1 pytest -q tests/test_container_integration.py`) |
 
-The default test job stays dependency-free by design. `tests/test_pqc_acvp.py` + `tests/vectors/acvp_kat.json` are regression checks over a small NIST FIPS 203/204 KAT subset, not ACVP/CAVP validation. `oqs` is not installed in CI; its adapter is covered with a fake module in tests.
+The default test job stays dependency-free by design. `tests/test_pqc_acvp.py` + `tests/vectors/acvp_kat.json` are regression checks over an expanded NIST FIPS 203/204 KAT subset (not full ACVP/CAVP validation), and `tests/test_pqc_edges.py` adds locally generated Wycheproof-style edge cases. `oqs` is not installed in CI; its adapter is covered with a fake module in tests.
 
 Additional workflows: `codeql.yml` (CodeQL security-and-quality analysis), `scorecard.yml` (OpenSSF Scorecard with SARIF upload), and `security-audit.yml` (scheduled `pip-audit` over optional/dev dependencies). All third-party Actions are pinned to commit SHAs, and `dependabot.yml` keeps Actions and Python development dependencies updated. Release artifacts include a CycloneDX SBOM.
 
@@ -1132,7 +1136,7 @@ The `Release` workflow runs on `v*` tag pushes or manual `workflow_dispatch` wit
 | **Repair Authorship** | The deterministic package does NOT author repairs. An agent or human must produce the Work Order; repair quality depends on that Work Order. |
 | **Test Auto-Detection** | Best-effort. Pass `--test-command` explicitly (Orchestrator forwards Work Order commands) for reliable verification. |
 | **Pipeline Scope** | Single-target, single-branch. Per-target locks prevent concurrent runs on the same target; distinct targets share a workspace and global memory. Workspace artifacts and clones are local and git-ignored. |
-| **PQC Reference** | `civilization/pqcrypto.py` is pure Python for auditability, tests, scaffolding, and dependency-free demos: **not constant-time, not independently audited, not FIPS/ACVP certified (the small ACVP KAT subset is regression testing only). Do not use for real funds.** Optional native backends (`pqcrypto`/PQClean, `oqs`/liboqs) are not FIPS-validated merely by being installed. `pq-ots` is single-use and reference-only; `reference-dem` is a reference construction, not standardized AEAD. Encrypted v2 key files and Ed25519 keys require optional `cryptography`; ACL/DPAPI helpers and zeroization are best-effort, not HSM/KMS. `hybrid-kem-v2`, envelope v2, hybrid ML-DSA + Ed25519 Work Order signatures, and hedged signing are available but remain subject to the same honest limits. Production systems must use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) or vendor HSM/KMS with PQC support. |
+| **PQC Reference** | `civilization/pqcrypto.py` is pure Python for auditability, tests, scaffolding, and dependency-free demos: **not constant-time, not independently audited, not FIPS/ACVP certified (the bundled ACVP KAT subset and edge tests are regression testing only). Do not use for real funds.** Optional native backends (`pqcrypto`/PQClean, `oqs`/liboqs) are not FIPS-validated merely by being installed. `pq-ots` is single-use and reference-only; `reference-dem` is a reference construction, not standardized AEAD. Encrypted v2 key files and Ed25519 keys require optional `cryptography`; ACL/DPAPI helpers and zeroization are best-effort, not HSM/KMS. `hybrid-kem-v2`, envelope v2, hybrid ML-DSA + Ed25519 Work Order signatures, and hedged signing are available but remain subject to the same honest limits. Production systems must use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) or vendor HSM/KMS with PQC support. |
 | **PQC Scanner** | Heuristic line regexes plus file/context detectors for dependency manifests, SSH/TLS/JWT configuration, and obsolete draft names. Skips binaries and common build/vendor directories. Can miss custom, obfuscated, or compiled crypto while flagging docs/comments; manifest matching is name-based inventory, not a version/vulnerability audit. CBOM/SARIF outputs inherit these limits. Treat it as a starting inventory, not a complete cryptographic audit. |
 | **PQC Bench** | `pqc bench` measures wall-clock Python timings only. Results are noisy, are not a side-channel or constant-time evaluation, and do not predict native library or production throughput. |
 | **PQC Signatures** | Work Order signature enforcement is opt-in via trust anchor or policy; without one, signatures are reported as `unverified`. Signing never bypasses Builder, Reviewer, or approval gates. |

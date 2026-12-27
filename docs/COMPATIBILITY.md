@@ -29,7 +29,10 @@ The following are treated as stable within the 0.9.x line; additive fields are a
   - Ed25519 key files `cloud-civilization/ed25519-key/v1` and `/v2`;
   - envelopes `version: 1` and `version: 2` (v1 decryption remains supported);
   - Work Order signatures `cloud-civilization/workorder-signature/v1` and hybrid `/v2`;
-  - address layout and scheme versions (version 7 = `hybrid-kem-v2`).
+  - address layout and scheme versions (version 7 = `hybrid-kem-v2`);
+  - `pqc` scanner rule ids and categories, plan `effort`/`effort_summary`, CBOM `dependencies`
+    and SARIF `codeFlows` are additive; the optional `x509` scheme uses CBOM
+    `assetType: "certificate"`.
 - **Workspace artifact names** (`<name>-blueprint.json`, `<name>-build-report.json`, etc.).
 
 ## Additive changes

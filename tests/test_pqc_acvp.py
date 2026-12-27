@@ -1,9 +1,12 @@
 """Known-answer tests from the official NIST ACVP FIPS 203/204 vectors.
 
 The vector subset in ``tests/vectors/acvp_kat.json`` was extracted from
-``usnistgov/ACVP-Server`` (``gen-val/json-files``). These tests check the
-pure-Python reference implementation against official known-answer values; they
-are not a claim of full ACVP/CAVP validation or side-channel resistance.
+``usnistgov/ACVP-Server`` (``gen-val/json-files``): ML-KEM-768 key generation,
+encapsulation/decapsulation and key-check cases plus ML-DSA-44/65/87 key
+generation, deterministic pure signing and pure verification cases (valid and
+malformed). These tests check the pure-Python reference implementation against
+official known-answer values; they are not a claim of full ACVP/CAVP validation
+or side-channel resistance.
 """
 
 from __future__ import annotations
@@ -29,13 +32,30 @@ def test_vector_file_provenance_and_coverage(vectors):
     assert source["name"].startswith("NIST ACVP-Server")
     assert source["repository"] == "https://github.com/usnistgov/ACVP-Server"
     assert source["vsId"] == 42
-    for key in ("keygen", "encaps", "decaps", "decaps_key_check", "encaps_key_check"):
-        assert vectors["ml-kem-768"][key], f"missing ml-kem-768 {key} vectors"
+    for key, minimum in (
+        ("keygen", 5),
+        ("encaps", 6),
+        ("decaps", 5),
+        ("decaps_key_check", 10),
+        ("encaps_key_check", 10),
+    ):
+        assert len(vectors["ml-kem-768"][key]) >= minimum, f"missing ml-kem-768 {key} vectors"
+        assert len({case["tcId"] for case in vectors["ml-kem-768"][key]}) == len(
+            vectors["ml-kem-768"][key]
+        )
+    for key in ("decaps_key_check", "encaps_key_check"):
+        assert {item["valid"] for item in vectors["ml-kem-768"][key]} == {True, False}
     for scheme in ("ml-dsa-44", "ml-dsa-65", "ml-dsa-87"):
-        assert vectors[scheme]["keygen"]
-        assert vectors[scheme]["siggen_deterministic_pure"]
-        assert vectors[scheme]["sigver_pure"]
+        assert len(vectors[scheme]["keygen"]) >= 5
+        assert len(vectors[scheme]["siggen_deterministic_pure"]) >= 5
+        assert len(vectors[scheme]["sigver_pure"]) >= 15
         assert {item["valid"] for item in vectors[scheme]["sigver_pure"]} == {True, False}
+        assert any(item["context"] for item in vectors[scheme]["sigver_pure"])
+        assert any(item["context"] == "" for item in vectors[scheme]["sigver_pure"])
+        assert all(
+            len(bytes.fromhex(item["context"])) <= 255
+            for item in vectors[scheme]["sigver_pure"]
+        )
 
 
 def test_ml_kem_768_keygen_acvp_kat(vectors):
@@ -137,13 +157,23 @@ def test_ml_dsa_sigver_acvp_kat(vectors, scheme):
                 ctx=context,
                 parameter_set=scheme,
             )
-            assert not pqcrypto.ml_dsa_verify(
-                public_key,
-                message,
-                signature,
-                ctx=context + b"\x00",
-                parameter_set=scheme,
-            )
+            if len(context) < 255:
+                assert not pqcrypto.ml_dsa_verify(
+                    public_key,
+                    message,
+                    signature,
+                    ctx=context + b"\x00",
+                    parameter_set=scheme,
+                )
+            else:
+                with pytest.raises(PQCryptoError):
+                    pqcrypto.ml_dsa_verify(
+                        public_key,
+                        message,
+                        signature,
+                        ctx=context + b"\x00",
+                        parameter_set=scheme,
+                    )
             tampered = bytearray(signature)
             tampered[-1] ^= 0x01
             assert not pqcrypto.ml_dsa_verify(

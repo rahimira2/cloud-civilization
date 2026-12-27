@@ -52,6 +52,9 @@ pytest -q
 ```
 
 Tests that need optional dependencies use `pytest.importorskip` and skip automatically.
+Property-based tests in `tests/test_properties.py` use optional `hypothesis` and skip when it is
+not installed; `tests/test_fuzz_deterministic.py`, `tests/test_bundle_size.py` and
+`tests/test_rule_coverage.py` always run with the core toolchain.
 
 ## Project Layout
 
@@ -62,7 +65,7 @@ Tests that need optional dependencies use `pytest.importorskip` and skip automat
 | `workorders/` | Reproducible Work Orders from reference repairs |
 | `memory/` | Collective memory ledger snapshot |
 | `docs/` | Architecture, PQC and Work Order documentation |
-| `tests/` | pytest suite (unit + end-to-end with local git repos) |
+| `tests/` | pytest suite (unit, property/fuzz, bundle-size, rule-coverage and end-to-end with local git repos) |
 
 ## Coding Guidelines
 
@@ -86,6 +89,9 @@ Tests that need optional dependencies use `pytest.importorskip` and skip automat
 - CLI tests should assert both exit codes and JSON shapes.
 - Prefer synthetic fixture repos (under `tmp_path`) for scanner/pipeline tests.
 - Tests must pass without `pqcrypto`, `cryptography` or `oqs` installed.
+- Add a positive sample to `tests/test_rule_coverage.py` when adding a built-in Reviewer or PQC
+  scanner pattern, and keep `civilization/` within the budgets in `tests/test_bundle_size.py`
+  (raise a budget deliberately with a comment if a change genuinely needs more room).
 
 ## Documentation
 

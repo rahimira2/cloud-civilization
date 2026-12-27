@@ -254,6 +254,19 @@ Verification results report the verified `public_key_fingerprint` (and
 `ed25519_public_key_fingerprint` for v2) plus the configured `trusted_key_fingerprints` and
 `trusted_ed25519_key_fingerprints` lists.
 
+To rotate the signing key (or upgrade v1 to hybrid v2) use `pqc rekey-workorder`:
+
+```bash
+python -m civilization pqc rekey-workorder workorder.json \
+  --key new-signer.secret.json --ed25519-key new-signer-ed.secret.json \
+  --old-key signer.public.json --old-ed25519-key signer-ed.public.json
+```
+
+An existing signature must verify against `--old-key` (and `--old-ed25519-key` for hybrid v2)
+before it is replaced; `--force` allows replacing a signature without supplying old keys (old
+keys, if also supplied, are still verified), and `--output` writes a copy (it must be in the same
+directory when `files[].from` uses relative templates). Unsigned Work Orders are simply signed.
+
 To enforce signatures on execution/publication, pass repeatable `--workorder-pubkey <public.json>`
 and `--workorder-ed25519-pubkey <public.json>` to `build`, `orchestrate`, `resume`/`retry`, or
 `publish`, or set `CLOUD_CIVILIZATION_WORKORDER_PUBKEY` and

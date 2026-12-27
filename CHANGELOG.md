@@ -32,6 +32,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Reviewer/Scanner rules; malformed plugins are skipped with warnings.
 - **Dev tooling extras**: optional `completion` extra (argcomplete) and dev tools `coverage` and
   `hypothesis`; the core package keeps zero mandatory dependencies.
+- **PQC scanner depth**: `x509_certificate`, `x509_key_material` and `ssh_key_material` detectors
+  for PEM certificates/CSRs/CRLs, PEM private keys and OpenSSH private/public keys (new `x509`
+  scheme; PEM/OpenSSH body lines are skipped; key-material lines suppress token/SSH-config rules
+  on the same line). CBOM represents `x509` as a `certificate` asset.
+- **PQC migration plan reports and effort estimates**: each migration carries an `effort`
+  estimate (`size`, `estimated_hours`, `range_hours`, `basis`) plus plan-level `effort_summary`
+  (`total_hours`, `range_hours`, `by_priority`, `by_scheme`, `note`); add
+  `render_plan_markdown`/`render_plan_html` and `write_plan_*` helpers plus
+  `pqc plan --markdown <path>` / `--html <path>` (escaped, self-contained HTML; JSON report adds
+  `markdown`/`html`).
+- **CBOM graph and SARIF traces**: CBOM adds `dependencies` (`target` -> all assets/libraries,
+  each `library:<package>` -> the scheme assets it was inventoried for); SARIF results add a
+  single-location `codeFlows` trace with the finding message.
+- **Work Order key rotation**: `pqc rekey-workorder` / `pqc_ops.rekey_workorder_file` with
+  fail-closed verification of the previous signature (`--old-key`, repeatable
+  `--old-ed25519-key`), `--force` override, `--output` copy (same directory required when
+  relative `from` templates exist), v1 -> v1, v1 -> hybrid v2 and hybrid v2 -> v2 rotation.
+- **Expanded ACVP subset and Wycheproof-style edge tests**: official ACVP KAT subset expanded for
+  ML-KEM-768 (keygen/encaps/decaps/key-checks) and ML-DSA-44/65/87 (keygen, deterministic pure
+  siggen, pure sigver valid and malformed); `tests/test_pqc_edges.py` adds locally generated
+  boundary/negative vectors. Both remain regression tests only, not ACVP/CAVP validation or a
+  conformance/security certification.
+- **Property-based, fuzz and regression suites**: `tests/test_properties.py` adds Hypothesis
+  property tests (skipped cleanly when optional `hypothesis` is absent) for scanner invariants,
+  PEM body skipping, plan/CBOM/SARIF determinism, HTML/Markdown escaping, Work Order validation,
+  safe repository paths, base64 bounds and address round-trip/tamper; deterministic seeded fuzz
+  tests live in `tests/test_fuzz_deterministic.py`. `tests/test_bundle_size.py` enforces
+  package/test-vector size budgets, zero mandatory dependencies and stdlib/optional-only imports.
+  `tests/test_rule_coverage.py` requires a positive sample for every built-in PQC scanner and
+  Reviewer pattern plus an end-to-end Reviewer fixture.
+
+### Fixed
+
+- Malformed Work Order JSON inputs (invalid UTF-8, truncated/invalid JSON, non-object roots,
+  excessive nesting) now consistently raise `WorkOrderError` from `load_work_order`,
+  `_read_order_object` and `workorder_digest`, and `lint_work_order` returns a structured error
+  report; `pqc_ops._strict_json_loads` converts excessive nesting to `PQCryptoError` instead of
+  leaking `RecursionError`.
 
 ## [0.9.0] - 2026-12-26
 
