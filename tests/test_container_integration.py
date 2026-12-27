@@ -58,17 +58,19 @@ def test_real_container_has_no_network(tmp_path):
     engine = sandbox.resolve_container_engine("auto")
     image = os.environ.get("CIVILIZATION_TEST_CONTAINER_IMAGE", "python:3.12-slim")
     # Network access must fail immediately because the container runs with --network=none.
+    # Single-line code (no newlines or compound statements) so it survives shell quoting
+    # without repr() escaping line breaks into literal backslash-n text.
     script = (
-        "import socket; socket.setdefaulttimeout(3); "
-        "s = socket.socket(); s.settimeout(3); "
-        "\ntry:\n s.connect(('1.1.1.1', 443))\nexcept OSError:\n print('blocked')\n"
-        "else:\n print('connected')\n"
+        "import socket; s = socket.socket(); s.settimeout(3); "
+        "a = s.connect_ex(('1.1.1.1', 443)); "
+        "b = s.connect_ex(('8.8.8.8', 443)); "
+        "print('blocked' if (a and b) else 'connected')"
     )
     result = sandbox.run_container_command(
         engine,
         image,
         tmp_path,
-        "python -c " + repr(script),
+        f'python -c "{script}"',
         timeout=120,
     )
     assert result["exit_code"] == 0, result["stderr"]
