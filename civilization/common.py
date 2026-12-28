@@ -169,6 +169,38 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+MAX_JSON_NESTING_DEPTH = 64
+
+
+def check_json_nesting_depth(text: str, max_depth: int = MAX_JSON_NESTING_DEPTH) -> None:
+    """Raise ``ValueError`` when JSON containers nest deeper than *max_depth*.
+
+    Brackets inside strings (respecting backslash escapes) are ignored. The scan
+    enforces a deterministic bound instead of relying on Python's version-specific
+    ``json`` recursion behavior.
+    """
+    depth = 0
+    in_string = False
+    escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "{[":
+            depth += 1
+            if depth > max_depth:
+                raise ValueError(f"JSON nesting exceeds maximum depth {max_depth}")
+        elif char in "}]" and depth:
+            depth -= 1
+
+
 def resolve_workspace(explicit: str | os.PathLike[str] | None = None) -> Path:
     """Resolve the workspace directory from an explicit value, env var, or default."""
     if explicit:

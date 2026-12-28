@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from . import pqc_backend, pqcrypto
-from .common import now
+from .common import MAX_JSON_NESTING_DEPTH, check_json_nesting_depth, now
 from .pqcrypto import SCHEME_INFO, PQCryptoError
 
 KEY_FORMAT = "cloud-civilization/pqc-key/v1"
@@ -171,6 +171,16 @@ def _read_limited_bytes(
     return resolved, data
 
 
+_MAX_JSON_DEPTH = MAX_JSON_NESTING_DEPTH
+
+
+def _reject_excessive_json_nesting(text: str, label: str) -> None:
+    try:
+        check_json_nesting_depth(text)
+    except ValueError as exc:
+        raise PQCryptoError(f"{label}: {exc}") from exc
+
+
 def _strict_json_loads(text: str, label: str) -> Any:
     def reject_constant(token: str) -> Any:
         raise PQCryptoError(f"{label} contains non-standard JSON constant '{token}'")
@@ -183,6 +193,8 @@ def _strict_json_loads(text: str, label: str) -> Any:
             result[key] = value
         return result
 
+    if isinstance(text, str):
+        _reject_excessive_json_nesting(text, label)
     try:
         return json.loads(
             text,

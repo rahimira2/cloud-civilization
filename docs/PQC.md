@@ -145,8 +145,9 @@ Conflicting config (for example `require_native_backend = true` with no native b
 
 Additional hardening in `pqc_ops`:
 
-- Strict bounded JSON parsing (duplicate keys, `NaN`/`Infinity` rejected; key/Work Order/envelope
-  file size limits) and strict base64/field validation with size limits.
+- Strict bounded JSON parsing (duplicate keys, `NaN`/`Infinity` rejected; maximum nesting depth
+  64; key/Work Order/envelope file size limits) and strict base64/field validation with size
+  limits.
 - Atomic writes via temporary file + replace; symlinks are rejected for key and signature file
   writes, and existing key files are not overwritten unless `--force` is passed.
 - Secret key files may be encrypted (v2) with AES-256-GCM and a KDF-derived key. The passphrase

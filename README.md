@@ -689,7 +689,7 @@ python -m pip install -e ".[crypto]"   # cryptography: AES-256-GCM, X25519/Ed255
 
 Additional hardening in `pqc_ops`:
 
-- Strict bounded JSON parsing (duplicate keys and `NaN`/`Infinity` rejected; file-size limits) and bounded base64/field validation.
+- Strict bounded JSON parsing (duplicate keys and `NaN`/`Infinity` rejected; maximum nesting depth 64; file-size limits) and bounded base64/field validation.
 - Atomic writes via temporary file + replace; symlink targets are rejected for key/signature writes; existing key files are not overwritten without `--force`.
 - Secret key files can be encrypted (v2) with AES-256-GCM and a KDF-derived key (`scrypt` standard library, or `argon2id` when provided by the installed crypto stack). The passphrase is read from `CLOUD_CIVILIZATION_KEY_PASSPHRASE` (or passed by library callers) and never placed on the command line. Wrong passphrases and tampered files fail closed with a generic authentication error.
 - Windows ACL/DPAPI helpers and zeroization of derived keys/temporary buffers are best-effort only (Python cannot guarantee secure memory wiping) and are not an HSM/KMS or OS key-store substitute.

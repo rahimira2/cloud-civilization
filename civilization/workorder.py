@@ -7,8 +7,15 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from typing import Any
 
-from .common import ROOT, CivilizationError, relpath, write_json
+from .common import (
+    ROOT,
+    CivilizationError,
+    check_json_nesting_depth,
+    relpath,
+    write_json,
+)
 
 REQUIRED_FIELDS = ("repo_name", "branch", "commit_message")
 ABS_PATH_RE = re.compile(r"^(?:[A-Za-z]:|[\\/])")
@@ -256,11 +263,16 @@ def validate_work_order(order, order_dir=None) -> list[str]:
     return errors
 
 
+def _load_workorder_json(text: str) -> Any:
+    check_json_nesting_depth(text)
+    return json.loads(text)
+
+
 def load_work_order(path, check_sources: bool = True) -> dict:
     """Load and validate a Work Order JSON file."""
     path = Path(path)
     try:
-        order = json.loads(path.read_text(encoding="utf-8-sig"))
+        order = _load_workorder_json(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError as exc:
         raise WorkOrderError([f"Work Order not found: {path}"]) from exc
     except (ValueError, OSError, RecursionError) as exc:
@@ -415,7 +427,7 @@ def workorder_schema() -> dict:
 def _read_order_object(path) -> dict:
     path = Path(path)
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = _load_workorder_json(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError as exc:
         raise WorkOrderError([f"Work Order not found: {path}"]) from exc
     except (ValueError, OSError, RecursionError) as exc:
@@ -569,7 +581,7 @@ def lint_work_order(path: str, check_sources: bool = True) -> dict:
         data = data[3:]
 
     try:
-        order = json.loads(data.decode("utf-8"))
+        order = _load_workorder_json(data.decode("utf-8"))
     except (ValueError, RecursionError) as exc:
         report["errors"].append(f"invalid JSON: {exc}")
         report["message"] = "invalid json"
@@ -615,7 +627,7 @@ def workorder_digest(path) -> str:
     except OSError as exc:
         raise WorkOrderError([f"cannot read Work Order for digest: {exc}"]) from exc
     try:
-        order = json.loads(raw.decode("utf-8-sig"))
+        order = _load_workorder_json(raw.decode("utf-8-sig"))
     except (ValueError, RecursionError) as exc:
         raise WorkOrderError([f"cannot parse Work Order for digest: {exc}"]) from exc
     if not isinstance(order, dict):

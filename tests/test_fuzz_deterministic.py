@@ -182,6 +182,18 @@ def test_strict_json_helper_rejects_hostile_inputs():
     }
 
 
+def test_strict_json_helper_enforces_deterministic_nesting_bound():
+    depth = pqc_ops._MAX_JSON_DEPTH
+    nested = pqc_ops._strict_json_loads("[" * depth + "]" * depth, "test")
+    assert isinstance(nested, list)
+    with pytest.raises(PQCryptoError, match="nesting"):
+        pqc_ops._strict_json_loads("[" * (depth + 1) + "]" * (depth + 1), "test")
+    # Brackets inside strings (including escaped quotes) do not count as nesting.
+    text = '{"s": "' + "[" * 200 + '\\"still-string' + "]" * 200 + '"}'
+    parsed = pqc_ops._strict_json_loads(text, "test")
+    assert parsed["s"] == "[" * 200 + '"still-string' + "]" * 200
+
+
 def test_workorder_malformed_inputs_raise_domain_errors(tmp_path):
     order_path = tmp_path / "workorder.json"
     malformed = [
@@ -190,6 +202,7 @@ def test_workorder_malformed_inputs_raise_domain_errors(tmp_path):
         b"[]",
         b'"just a string"',
         b"[" * 2000 + b"]" * 2000,
+        b'{"a":' * 100 + b"0" + b"}" * 100,
     ]
     for payload in malformed:
         order_path.write_bytes(payload)
@@ -197,9 +210,8 @@ def test_workorder_malformed_inputs_raise_domain_errors(tmp_path):
             workorder.load_work_order(order_path)
         with pytest.raises(WorkOrderError):
             workorder.workorder_digest(order_path)
-        if payload != b"[" * 2000 + b"]" * 2000:
-            with pytest.raises(WorkOrderError):
-                workorder._read_order_object(order_path)
+        with pytest.raises(WorkOrderError):
+            workorder._read_order_object(order_path)
         lint = workorder.lint_work_order(order_path)
         assert lint["ok"] is False
         assert lint["valid"] is False

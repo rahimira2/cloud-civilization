@@ -68,8 +68,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Malformed Work Order JSON inputs (invalid UTF-8, truncated/invalid JSON, non-object roots,
   excessive nesting) now consistently raise `WorkOrderError` from `load_work_order`,
   `_read_order_object` and `workorder_digest`, and `lint_work_order` returns a structured error
-  report; `pqc_ops._strict_json_loads` converts excessive nesting to `PQCryptoError` instead of
-  leaking `RecursionError`.
+  report. Work Order and `pqc_ops._strict_json_loads` parsing enforce an explicit maximum JSON
+  nesting depth of 64 (deterministic across Python versions instead of relying on
+  `RecursionError`), converting excess nesting to `WorkOrderError`/`PQCryptoError`.
 
 ## [0.9.0] - 2026-12-26
 
