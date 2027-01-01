@@ -152,7 +152,7 @@ def test_governed_dry_run_after_signed_review_and_approval(tmp_path, make_repo, 
         "publish.dry_run",
     ):
         assert expected in actions, f"missing ledger action {expected}"
-    report = audit.verify(identity.trusted_keys(state_dir))
+    report = audit.verify(identity.trusted_keys(state_dir), allow_reference=non_prod)
     assert report["ok"] is True
     assert "Governed approval verified" in stream.getvalue()
 
@@ -377,7 +377,7 @@ def test_cli_governed_review_approve_publish_dry_run(tmp_path, make_repo, monkey
     assert plan["governance_mode"] == "governed"
     assert plan["attestations"]["approver_actor_id"] == "hana"
 
-    code = cli_main(["--json", "ledger", "verify"])
+    code = cli_main(["--json", *extra, "ledger", "verify"])
     assert code == 0
     verify_payload = json.loads(capsys.readouterr().out)
     assert verify_payload["ok"] is True

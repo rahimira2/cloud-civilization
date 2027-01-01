@@ -162,13 +162,14 @@ def test_ledger_signed_entries_and_unknown_key_fails_closed(tmp_path):
         allow_reference=True,
     )
     assert "signature" in entry
-    trusted = [{"public_key": pub["public_key"], "scheme": "ed25519", "actor_id": "signer-1"}]
-    report = audit.verify(trusted)
+    allow_ref = bool(keys.get("non_production"))
+    trusted = [{"public_key": pub["public_key"], "scheme": pub["scheme"], "actor_id": "signer-1"}]
+    report = audit.verify(trusted, allow_reference=allow_ref)
     assert report["ok"] is True
     assert report["signed_entries"] == 1
     # Wrong/unknown key must fail closed.
-    wrong = [{"public_key": b"\x00" * 32, "scheme": "ed25519", "actor_id": "signer-1"}]
-    report2 = audit.verify(wrong)
+    wrong = [{"public_key": b"\x00" * 32, "scheme": pub["scheme"], "actor_id": "signer-1"}]
+    report2 = audit.verify(wrong, allow_reference=allow_ref)
     assert report2["ok"] is False
     assert any(e["code"] == "ledger_signature_unknown_key" for e in report2["errors"])
 
@@ -186,8 +187,8 @@ def test_ledger_actor_key_mismatch_detected(tmp_path):
         scheme="auto",
         allow_reference=True,
     )
-    trusted = [{"public_key": pub["public_key"], "scheme": "ed25519", "actor_id": "other-actor"}]
-    report = audit.verify(trusted)
+    trusted = [{"public_key": pub["public_key"], "scheme": pub["scheme"], "actor_id": "other-actor"}]
+    report = audit.verify(trusted, allow_reference=bool(keys.get("non_production")))
     assert report["ok"] is False
     assert any(e["code"] == "ledger_signature_actor_mismatch" for e in report["errors"])
 
@@ -198,7 +199,7 @@ def test_ledger_requires_signed_action(tmp_path):
     audit = AuditLedger(tmp_path, checkpoint_interval=0)
     # This action is NOT signed.
     audit.append("signer-1", "review.attested", actor_kind="agent", payload=_payload(1))
-    report = audit.verify([{"public_key": pub["public_key"], "scheme": "ed25519", "actor_id": "signer-1"}],
+    report = audit.verify([{"public_key": pub["public_key"], "scheme": pub["scheme"], "actor_id": "signer-1"}],
                           require_signed_actions=("review.attested",))
     assert report["ok"] is False
     assert any(e["code"] == "ledger_action_signature_missing" for e in report["errors"])
@@ -214,7 +215,7 @@ def test_ledger_checkpoint_idempotent_and_verify(tmp_path):
     cp2 = audit.append_checkpoint("signer-1", signing_key=keys["secret_key_path"], scheme="auto", allow_reference=True)
     assert cp1["seq"] == 2
     assert cp2["seq"] == 2 and cp2["entry_hash"] == cp1["entry_hash"]
-    trusted = [{"public_key": pub["public_key"], "scheme": "ed25519", "actor_id": "signer-1"}]
+    trusted = [{"public_key": pub["public_key"], "scheme": pub["scheme"], "actor_id": "signer-1"}]
     report = audit.verify(trusted, allow_reference=True)
     assert report["ok"] is True
     assert report["checkpoints"] == 1
@@ -231,7 +232,10 @@ def test_ledger_checkpoint_detects_truncation_after_checkpoint(tmp_path):
     # Truncate the ledger below the checkpointed head.
     lines = audit.ledger_path.read_text(encoding="utf-8").splitlines()
     audit.ledger_path.write_text(lines[0] + "\n", encoding="utf-8")
-    report = audit.verify([{"public_key": pub["public_key"], "scheme": "ed25519", "actor_id": "signer-1"}])
+    report = audit.verify(
+        [{"public_key": pub["public_key"], "scheme": pub["scheme"], "actor_id": "signer-1"}],
+        allow_reference=bool(keys.get("non_production")),
+    )
     assert report["ok"] is False
     assert any(e["code"] == "ledger_truncated" for e in report["errors"])
     assert cp["seq"] == 2
@@ -242,7 +246,7 @@ def test_ledger_requires_signed_checkpoint_since(tmp_path):
     pub = signing.load_public_key(keys["public_key_path"])
     audit = AuditLedger(tmp_path, checkpoint_interval=0)
     audit.append("signer-1", "a", actor_kind="agent", payload=_payload(1))
-    trusted = [{"public_key": pub["public_key"], "scheme": "ed25519", "actor_id": "signer-1"}]
+    trusted = [{"public_key": pub["public_key"], "scheme": pub["scheme"], "actor_id": "signer-1"}]
     report = audit.verify(trusted, require_signed_checkpoint_since=1)
     assert report["ok"] is False
     assert any(e["code"] == "ledger_signed_checkpoint_missing" for e in report["errors"])

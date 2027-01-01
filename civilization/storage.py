@@ -279,29 +279,35 @@ class FileStorage(Storage):
 
     def _path(self, rel: str | os.PathLike[str]) -> Path:
         parts = _safe_relative_parts(rel)
-        candidate = self.root.joinpath(*parts)
-        if candidate.exists() or candidate.is_symlink():
-            try:
-                resolved = candidate.resolve(strict=False)
-            except OSError as exc:
-                raise StorageError(f"cannot resolve storage path {rel!r}: {exc}") from exc
-            try:
-                resolved.relative_to(self.root)
-            except ValueError as exc:
-                raise StorageError(
-                    f"storage path escapes root: {rel!r}", code="storage_path_invalid"
-                ) from exc
-            if candidate.is_symlink():
+        current = self.root
+        for part in parts:
+            current = current / part
+            if current.is_symlink():
                 raise StorageError(
                     f"refusing to follow symlink in storage path: {rel!r}",
                     code="storage_path_invalid",
                 )
-        return candidate
+            if current.exists():
+                try:
+                    resolved = current.resolve(strict=False)
+                except OSError as exc:
+                    raise StorageError(f"cannot resolve storage path {rel!r}: {exc}") from exc
+                try:
+                    resolved.relative_to(self.root)
+                except ValueError as exc:
+                    raise StorageError(
+                        f"storage path escapes root: {rel!r}", code="storage_path_invalid"
+                    ) from exc
+            else:
+                # Once a component does not exist, no later component can exist
+                # either; any existing prefix has already been validated above.
+                break
+        return self.root.joinpath(*parts)
 
     def _lock_path(self, rel: str | os.PathLike[str]) -> Path:
         parts = _safe_relative_parts(rel)
         key = hashlib.sha256("/".join(parts).encode("utf-8")).hexdigest()
-        return self.root / ".locks" / f"{key}.lock"
+        return self._path(f".locks/{key}.lock")
 
     def exists(self, rel: str | os.PathLike[str]) -> bool:
         return self._path(rel).is_file()
