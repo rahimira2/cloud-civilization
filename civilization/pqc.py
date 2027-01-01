@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import __version__, plugins
+from . import __version__, plugins, pqc_policy
 from .common import CivilizationError, Logger, now, relpath, resolve_workspace, write_json
 
 SKIP_DIRS = {
@@ -471,6 +471,7 @@ def scan_path(path: str | Path, logger: Logger | None = None) -> dict[str, Any]:
     files_scanned = 0
     manifest_packages: set[str] = set()
     plugin_rules = plugins.load_scanner_rules(logger=logger)
+    plugin_metadata = plugins.plugin_load_report()
 
     for file_path, rel, text in _iter_code_files(root):
         files_scanned += 1
@@ -792,6 +793,8 @@ def scan_path(path: str | Path, logger: Logger | None = None) -> dict[str, Any]:
         "finding_count": len(findings),
         "manifest_packages": sorted(manifest_packages),
         "plugin_rules": [rule.rule for rule in plugin_rules],
+        "plugins": plugin_metadata,
+        "pqc_policy": pqc_policy.policy_summary(),
         "summary": {
             "by_scheme": {s: sum(1 for f in findings if f.scheme == s) for s in schemes},
             "by_category": {c: sum(1 for f in findings if f.category == c) for c in categories},

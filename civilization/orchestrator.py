@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import memory, notify, pqc_ops, pqc_policy, report
+from . import governance, identity, ledger, memory, notify, pqc_ops, pqc_policy, report
 from .common import (
     ROOT,
     CivilizationError,
@@ -21,6 +21,11 @@ from .common import (
     write_json,
 )
 from .lock import DEFAULT_STALE_SECONDS, acquire_lock
+from .sandbox import (
+    current_security_policy,
+    effective_execution_policy,
+    resolve_execution_isolation,
+)
 from .state import PipelineStatus, transition
 from .workorder import WorkOrderError, load_work_order
 
@@ -55,11 +60,63 @@ def _run_stage(cmd: list[str], timeout: int = 1800) -> dict:
 def _pqc_policy_flags() -> list[str]:
     """Propagate effective PQC policy overrides to child CLI processes."""
     policy = pqc_policy.current_policy()
+    flags: list[str] = []
     if policy["require_native_backend"]:
-        return ["--require-native"]
-    if pqc_policy.reference_allowed(policy):
-        return ["--allow-reference"]
-    return []
+        flags.append("--require-native")
+    elif pqc_policy.reference_allowed(policy):
+        flags.append("--allow-reference")
+    if policy["require_signed_workorders"]:
+        flags.append("--require-signed-workorders")
+    if policy["require_verified_signatures"]:
+        flags.append("--require-verified-signatures")
+    if policy["allow_unverified_signatures"]:
+        flags.append("--allow-unverified-signatures")
+    return flags
+
+
+def _security_policy_flags() -> list[str]:
+    """Propagate effective execution/plugin/template security policy to child CLI processes."""
+    policy = current_security_policy()
+    flags: list[str] = []
+    policy_name = effective_execution_policy(policy)
+    if policy_name != "default":
+        flags += ["--security-policy", policy_name]
+    if policy["allow_external_templates"]:
+        flags.append("--allow-external-templates")
+    if policy["plugins_enabled"]:
+        flags.append("--enable-plugins")
+        for item in policy.get("plugin_allowlist") or []:
+            flags += ["--plugin-allowlist", str(item)]
+    if policy["legacy_host_acknowledged"]:
+        flags.append("--acknowledge-legacy-host")
+    if policy["allow_unverified_signatures"]:
+        flags.append("--allow-unverified-signatures")
+    return flags
+
+
+def _governance_policy_flags() -> list[str]:
+    """Propagate effective governance policy overrides to child CLI processes."""
+    policy = governance.current_policy()
+    flags = [
+        "--governance-mode",
+        str(policy["mode"]),
+        "--approval-policy-version",
+        str(policy["approval_policy_version"]),
+        "--checkpoint-interval",
+        str(policy["checkpoint_interval"]),
+    ]
+    if policy.get("allow_reference_signatures"):
+        flags.append("--allow-reference-signatures")
+    return flags
+
+
+def _actor_kind(actor_id: str | None, default: str = "agent") -> str:
+    if not actor_id:
+        return "system"
+    try:
+        return str(identity.require_actor(actor_id)["kind"])
+    except Exception:  # noqa: BLE001 - attribution falls back conservatively
+        return default
 
 
 def _last_stage(previous: dict | None, name: str) -> dict | None:
@@ -98,6 +155,8 @@ def orchestrate(
     lock_stale_seconds: int = DEFAULT_STALE_SECONDS,
     workorder_pubkey: Any = None,
     workorder_ed25519_pubkey: Any = None,
+    actor_id: str | None = None,
+    signing_key: str | Path | None = None,
     workspace=None,
     logger: Logger | None = None,
 ) -> tuple[int, dict]:
@@ -128,6 +187,8 @@ def orchestrate(
             resume=resume,
             workorder_pubkey=workorder_pubkey,
             workorder_ed25519_pubkey=workorder_ed25519_pubkey,
+            actor_id=actor_id,
+            signing_key=signing_key,
             workspace=workspace,
             logger=logger,
         )
@@ -149,6 +210,8 @@ def resume(
     lock_stale_seconds: int = DEFAULT_STALE_SECONDS,
     workorder_pubkey: Any = None,
     workorder_ed25519_pubkey: Any = None,
+    actor_id: str | None = None,
+    signing_key: str | Path | None = None,
     workspace=None,
     logger: Logger | None = None,
 ) -> tuple[int, dict]:
@@ -168,6 +231,8 @@ def resume(
         lock_stale_seconds=lock_stale_seconds,
         workorder_pubkey=workorder_pubkey,
         workorder_ed25519_pubkey=workorder_ed25519_pubkey,
+        actor_id=actor_id,
+        signing_key=signing_key,
         workspace=workspace,
         logger=logger,
     )
@@ -188,6 +253,8 @@ def _orchestrate_locked(
     resume: bool,
     workorder_pubkey: Any,
     workorder_ed25519_pubkey: Any,
+    actor_id: str | None,
+    signing_key: str | Path | None,
     workspace: Path,
     logger: Logger,
 ) -> tuple[int, dict]:
@@ -221,7 +288,24 @@ def _orchestrate_locked(
     def save_state() -> None:
         write_json(state_path, state)
 
+    def record_transition(from_status: str | None, to_status: str) -> None:
+        ledger.record_event(
+            "pipeline.transition",
+            actor_id=actor_id or "system:orchestrator",
+            actor_kind=_actor_kind(actor_id),
+            subject_ids=[repo_name],
+            payload={
+                "repo_name": repo_name,
+                "from_status": from_status,
+                "to_status": to_status,
+                "run_id": getattr(logger, "run_id", None),
+            },
+            signing_key=signing_key if actor_id and signing_key else None,
+            logger=logger,
+        )
+
     save_state()
+    record_transition(previous_status, state["status"])
 
     def add_stage(name: str, status: str, **extra) -> None:
         stage = {"name": name, "status": status, "at": now(), **extra}
@@ -236,9 +320,11 @@ def _orchestrate_locked(
         return {}
 
     def finish(status: PipelineStatus) -> tuple[int, dict]:
+        previous_run_status = state.get("status")
         transition(state, status)
         state["finished_at"] = now()
         save_state()
+        record_transition(previous_run_status, state["status"])
         try:
             memory.sync_target(repo_name, workspace=workspace, logger=logger)
         except Exception as exc:  # noqa: BLE001
@@ -322,8 +408,13 @@ def _orchestrate_locked(
         )
         return finish(PipelineStatus.AWAITING_BUILDER_WORK_ORDER)
 
+    security_policy = current_security_policy()
     try:
-        order = load_work_order(workorder_path)
+        order = (
+            load_work_order(workorder_path, allow_external_templates=True)
+            if security_policy["allow_external_templates"]
+            else load_work_order(workorder_path)
+        )
     except WorkOrderError as exc:
         add_stage("build", "failed", reason=str(exc))
         return finish(PipelineStatus.BUILD_FAILED)
@@ -337,6 +428,14 @@ def _orchestrate_locked(
 
     effective_sandbox = bool(sandbox or order.get("sandbox", False))
     effective_container = bool(container_sandbox or order.get("container_sandbox", False))
+    # Fail fast when the execution policy requires isolation that was not requested.
+    resolve_execution_isolation(
+        sandbox=effective_sandbox,
+        container_sandbox=effective_container,
+        has_commands=bool(order.get("commands")),
+        policy=security_policy,
+        logger=logger,
+    )
     effective_image = container_image or order.get("container_image")
     effective_engine = container_engine or order.get("container_engine")
     allowed_extra = list(order.get("allowed_commands") or []) + list(allowed_commands or [])
@@ -390,6 +489,12 @@ def _orchestrate_locked(
         for key_path in pqc_ops.resolve_trusted_ed25519_pubkeys(workorder_ed25519_pubkey):
             build_cmd += ["--workorder-ed25519-pubkey", str(key_path)]
         build_cmd += _pqc_policy_flags()
+        build_cmd += _security_policy_flags()
+        build_cmd += _governance_policy_flags()
+        if actor_id:
+            build_cmd += ["--actor", str(actor_id)]
+        if signing_key:
+            build_cmd += ["--signing-key", str(signing_key)]
         result = _run_stage(build_cmd)
         build_report = read_json(workspace / f"{repo_name}-build-report.json") or {}
         build_status = build_report.get("status") if isinstance(build_report, dict) else None
@@ -465,6 +570,12 @@ def _orchestrate_locked(
         for command in order.get("commands", []):
             review_cmd += ["--test-command", command]
         review_cmd += _pqc_policy_flags()
+        review_cmd += _security_policy_flags()
+        review_cmd += _governance_policy_flags()
+        if actor_id:
+            review_cmd += ["--actor", str(actor_id)]
+        if signing_key:
+            review_cmd += ["--signing-key", str(signing_key)]
         result = _run_stage(review_cmd)
         review_report = read_json(workspace / f"{repo_name}-review-report.json") or {}
         verdict = review_report.get("verdict") if isinstance(review_report, dict) else None

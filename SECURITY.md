@@ -39,11 +39,15 @@ within 30 days. Timelines are best-effort for this volunteer-maintained project.
 In scope:
 
 - Bypassing Builder/Reviewer/human-approval gates or Work Order validation.
-- Path traversal, symlink attacks, protected-file bypass, or command injection in sandbox mode.
+- Path traversal, symlink attacks, `files[].from` template escape, protected-file bypass,
+  or command injection in sandbox mode.
+- Bypassing the execution isolation policy (`[security] execution_policy`,
+  `--security-policy`, `--require-sandbox`), the container command allowlist, or the
+  plugin opt-in/allowlist.
 - Credential leakage through logs, reports, environment scrubbing, or workspace artifacts.
 - Signature verification bypass or downgrade in Work Order signing (v1/v2).
 - PQC policy bypass (e.g. silently falling back to the reference backend when
-  `require_native_backend = true`).
+  `require_native_backend = true`, or accepting unverified signatures in `strict` profile).
 - Release/packaging compromise in the repository's workflows or build configuration.
 
 Out of scope / known limitations (documented in the README and docs):
@@ -56,7 +60,23 @@ Out of scope / known limitations (documented in the README and docs):
   production.
 - The Reviewer is a heuristic scanner plus configured tests; it is not a proof of correctness or
   security.
-- Sandbox mode is defense-in-depth, not a VM. Container sandboxing is still not a VM.
+- Sandbox mode is defense-in-depth, not a VM. Container sandboxing is still not a VM, shares the
+  host kernel, and deliberately keeps the repo bind mount read-write so verification can run.
+- In `governed`/`governed-strict` modes, human approval and review attestations are signed,
+  actor-bound records in an append-only hash-chained ledger (`docs/TRUST_AND_AUDIT.md`);
+  approvals carry a one-time nonce and expiry (`governance.approval_ttl_seconds`) and are
+  rejected if expired or already consumed by a `publish.completed` event. The ledger is
+  tamper-evident only: local write access can still rewrite the whole state directory.
+  Signed external checkpoint anchors can be exported and verified (`ledger anchor-export`,
+  `ledger verify --anchor`) to detect truncation/rewrites, but anchoring is manual and
+  there is no automatic anchor publication, no blockchain, and no HSM/KMS. In the default
+  `legacy` mode, `pipeline.json`, `review-report.json`, and `--approved` remain mutable
+  local JSON; `governance migrate` performs an audited transition to governed mode.
+- Collective memory writes are cross-process locked, but lessons are still unverified free-form
+  text injected into context (memory v2 with provenance/status is planned for Phase 3).
+- Builder rollback restores tracked files and removes declared new files, but it does not delete
+  arbitrary untracked files created by verification commands; it reports them
+  (`untracked_after_rollback`, Reviewer/Publisher `untracked_files`).
 - `pqc bench` is wall-clock timing only, not a side-channel or constant-time evaluation.
 - The PQC scanner is a heuristic inventory, not a cryptographic audit.
 - Social engineering, denial of service on GitHub-hosted infrastructure, and issues in upstream
@@ -71,10 +91,42 @@ use.
 
 ## Security-relevant defaults
 
-- The CLI never pushes without explicit `--approved` and a commit-bound `APPROVE` review.
+- The CLI never pushes without an explicit human gate: `--approved` in the default `legacy`
+  mode (deprecated warning), or verified signed review + human approval attestations in
+  `governed`/`governed-strict` mode, plus a commit-bound `APPROVE` review in all modes.
+- The local trust layer (`identity/`, `ledger/`, `attestations/` under
+  `CLOUD_CIVILIZATION_STATE_DIR` or `<repo>/.civilization`) keeps private keys out of the
+  registry and ledger; trust anchors and actor records are separate files. Reference
+  (non-production) ML-DSA signatures are rejected in `governed-strict` mode.
 - Secrets are rejected in `.civilization.toml` and scrubbed from Builder/Reviewer command
   environments.
-- Workflows use least-privilege permissions, pin third-party Actions to commit SHAs, and run
-  CodeQL, OpenSSF Scorecard, and a scheduled `pip-audit`.
+- Work Order `files[].from` templates must resolve inside the Work Order directory by default
+  (absolute paths, `..`, and symlink escapes are rejected). External templates require the
+  explicit `--allow-external-templates` / `[security] allow_external_templates = true` opt-in
+  and are recorded in reports.
+- `[security] execution_policy` supports `default`, `require-sandbox`, and `strict`.
+  `require-sandbox` fails closed unless commands run in the hardened container sandbox (or the
+  operator passes `--acknowledge-legacy-host`); `strict` requires the container sandbox and
+  never permits host execution. Default mode preserves legacy host execution with a recorded
+  warning.
+- The container command builder applies `--cap-drop=ALL`,
+  `--security-opt=no-new-privileges`, `--read-only`, `--pids-limit=256`, `--memory=2g`,
+  `--cpus=2`, `--pull=never`, `--network=none`, and enforces the same command allowlist as host
+  sandbox mode.
+- Third-party reviewer/scanner plugins are disabled by default and require both explicit opt-in
+  and a non-empty distribution allowlist (optional `name==version` pins); loaded plugins are
+  recorded in reports.
+- Workspace/memory root resolution honors `CLOUD_CIVILIZATION_HOME` and otherwise uses a safe
+  source checkout or per-user default, never the current working directory as an implicit
+  fallback. JSON artifact reads are size- and depth-bounded, and publication gates fail closed on
+  unreadable or malformed pipeline/review JSON.
+- Collective memory writes (`add_lesson`, `sync_target`, `sync_all`) hold a cross-process lock
+  file with stale-lock recovery.
+- `[pqc]` includes a `strict` profile (native backend only, signed + verified Work Orders, no
+  reference DEM/`pq-ots`) and reports include effective PQC/security policy and signature status.
+- Workflows use least-privilege permissions, pin third-party Actions to commit SHAs, pin Python
+  tooling to exact versions in CI/release/audit/action/example workflows, and run CodeQL,
+  OpenSSF Scorecard, and a scheduled `pip-audit`. Hashed dependency constraints/lock files are
+  not yet in place.
 - See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full safety model and
   [`docs/PQC.md`](docs/PQC.md) for PQC-specific boundaries.

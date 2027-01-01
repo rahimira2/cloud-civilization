@@ -11,6 +11,9 @@ workorders/<repo_name>/workorder.json
 ```
 
 `workorders/<repo_name>/` may also contain template files referenced by `"from"` entries.
+By default every template must be a relative path that resolves inside the Work Order
+directory; out-of-directory templates require an explicit operator opt-in (see
+[File entries](#file-entries)).
 
 ## Schema
 
@@ -37,7 +40,7 @@ workorders/<repo_name>/workorder.json
 | `pr_draft` | no | boolean | Create the Pull Request as a draft. Default `false`; `publish --draft` overrides to `true`. |
 | `pr_labels` | no | list | Labels to add when creating a new Pull Request. Each entry must be a non-empty string; merged with `publish --label`. |
 | `pr_reviewers` | no | list | GitHub logins to request review from when creating a new Pull Request. Each entry must be a non-empty string; merged with `publish --reviewer`. |
-| `signature` | no | object | Optional ML-DSA (v1) or hybrid ML-DSA + Ed25519 (v2) Work Order signature written by `pqc sign-workorder` or `pqc draft --sign-key` (optionally with `--ed25519-key`). Schema validation allows it; Builder/Publisher verify it fail-closed when a trust anchor (`--workorder-pubkey`, `--workorder-ed25519-pubkey`, their env vars, or policy `require_signed_workorders`) is configured. |
+| `signature` | no | object | Optional ML-DSA (v1) or hybrid ML-DSA + Ed25519 (v2) Work Order signature written by `pqc sign-workorder` or `pqc draft --sign-key` (optionally with `--ed25519-key`). Schema validation allows it; Builder/Publisher verify it fail-closed when a trust anchor (`--workorder-pubkey`, `--workorder-ed25519-pubkey`, their env vars, policy `require_signed_workorders`, `pqc` policy profile `strict`, or `require_verified_signatures`) is configured. |
 
 \* At least one entry in `files` or `delete` is required; an empty Work Order is rejected.
 
@@ -47,10 +50,20 @@ workorders/<repo_name>/workorder.json
 | :--- | :--- |
 | `path` | Required, non-empty relative path inside the repository. Absolute paths, drive paths, `.` / `..` segments, and duplicates are rejected. |
 | `content` | Inline UTF-8 text. Mutually exclusive with `from`. |
-| `from` | Path to a template file, resolved relative to the Work Order directory (or absolute). Must exist and be a file. Mutually exclusive with `content`. |
+| `from` | Relative path to a template file resolved against the Work Order directory. Must exist and be a regular file. Absolute paths, drive/UNC paths, `..` segments, and symlink escapes are rejected by default. Mutually exclusive with `content`. |
 
 Paths are normalized for duplicate/conflict checks. Backslashes and forward slashes are both
 accepted as separators and must stay inside the repository.
+
+**Template containment (opt-in for legacy templates):** if a trusted legacy workflow needs a
+template outside the Work Order directory, the operator must explicitly pass
+`--allow-external-templates` or set `[security] allow_external_templates = true` in
+`.civilization.toml`. The opt-in permits absolute paths and relative escapes including symlink
+targets, is never
+enabled implicitly for signed or remote Work Orders, emits a warning, and is recorded as
+`allow_external_templates` / `external_templates` in Builder/Reviewer reports. Template reads
+are bounded by `max_file_size_kb`. `workorder_digest()` records external templates as
+`<unsafe>` when the opt-in is not active.
 
 ### Validation errors
 
@@ -63,6 +76,9 @@ for example:
 - `files[0].path escapes repository: ../outside.py`
 - `files[1] must define exactly one of 'content' or 'from'`
 - `files[0].from not found: template.py`
+- `files[0].from escapes the Work Order directory: <path>`
+- `files[0].from must be a relative path inside the Work Order directory: <path>`
+- `files[0].from must not contain '..' path segments: <path>`
 - `delete[0] conflicts with a written file: src/app.py`
 - `Work Order has no files or deletions`
 - `commands must be a list of non-empty strings`
@@ -88,10 +104,11 @@ branch, writing files, running commands, or writing a report).
 
 ### Linting without executing
 
-`python -m civilization workorder lint <workorder.json> [--json] [--no-check-sources]` runs
-the same structural and path validation without cloning, executing commands, or mutating any
-repository. It returns exit code `0` when the Work Order is valid and `1` otherwise. With
-`--json` the report has this shape:
+`python -m civilization workorder lint <workorder.json> [--json] [--no-check-sources]
+[--allow-external-templates]` runs the same structural and path validation without cloning,
+executing commands, or mutating any repository. It returns exit code `0` when the Work Order is
+valid and `1` otherwise. `--allow-external-templates` applies the explicit legacy template
+opt-in described above. With `--json` the report has this shape:
 
 ```json
 {
@@ -274,58 +291,78 @@ and `--workorder-ed25519-pubkey <public.json>` to `build`, `orchestrate`, `resum
 trust anchor is configured, missing, tampered, wrong-key, wrong-scheme, or hybrid-downgraded
 signatures fail closed before any mutation or push. Without a trust anchor, signed Work Orders are
 accepted and recorded as `unverified` in reports; unsigned Work Orders behave as before. The
-`[pqc] require_signed_workorders = true` policy makes a trust anchor mandatory.
+`[pqc] require_signed_workorders = true` policy makes a trust anchor mandatory, and
+`require_verified_signatures = true` rejects a signed-but-unverified Work Order unless
+`allow_unverified_signatures = true` is also set (or `--allow-unverified-signatures` is passed,
+which is recorded in the report). The `[pqc] profile = "strict"` preset enforces native backend
+only, signed + verified Work Orders, and disables `reference-dem`/`pq-ots`. Reports include
+`pqc_policy`, `workorder_signature`, `workorder_signature_status`, and
+`workorder_signature_summary`.
 
 ### Builder Execution Semantics
 
 `python -m civilization build <workorder.json>` runs `civilization.builder.build()`:
 
-1. **Load and validate** the Work Order (including checking `from` sources exist, protected
-   paths, size limits, and binary content), verify that `workspace/<repo_name>` is a git
-   repository, and verify the ML-DSA (or hybrid ML-DSA + Ed25519) signature when a trust anchor is
-   configured (failing closed before any mutation).
-2. **Container policy** (if `container_sandbox` or `--container-sandbox` is set): resolve the
-   container engine (`--container-engine` / Work Order `container_engine` / env
+1. **Load and validate** the Work Order (including template containment and existence,
+   protected paths, size limits, and binary content), verify that `workspace/<repo_name>` is a
+   git repository, and enforce the PQC Work Order signature policy (trust anchor, policy profile,
+   required signatures/verification, explicit unverified acknowledgment) failing closed before
+   any mutation.
+2. **Execution isolation policy** (`[security] execution_policy` / `--security-policy` /
+   `--require-sandbox`): `default` keeps legacy host execution with a warning when isolation is
+   not requested; `require-sandbox` fails closed unless the hardened container sandbox is active
+   or the operator passes `--acknowledge-legacy-host`; `strict` requires `--container-sandbox`
+   (host execution is never permitted). Validation happens before any repository mutation.
+3. **Container policy** (when container sandbox is active): resolve the container engine
+   (`--container-engine` / Work Order `container_engine` / env
    `CLOUD_CIVILIZATION_CONTAINER_ENGINE` / auto-detect `docker` then `podman`) before any
    repository mutation. Missing engine fails closed.
-3. **Sandbox policy** (if `--sandbox` was passed or the Work Order sets `"sandbox": true`):
-   validate every command against the sandbox allowlist before any repository mutation.
-4. **Dry run** (if `--dry-run`): return `{ "status": "dry_run", ... }` with the resolved plan,
-   including `sandbox`, `env_scrubbed`, `allowed_commands` (when sandboxed), and the effective
-   container fields (`container_sandbox`, `container_image`, `container_engine`).
-5. **Environment**: every Git and verification command runs with credential-like environment
+4. **Command policy** (when sandbox or container mode is active): validate every command against
+   the allowlist before any repository mutation. The allowlist applies in **both** host-sandbox
+   and container modes.
+5. **Dry run** (if `--dry-run`): return `{ "status": "dry_run", ... }` with the resolved plan,
+   including `sandbox`, `env_scrubbed`, `allowed_commands` (when isolated), the effective
+   container fields (`container_sandbox`, `container_image`, `container_engine`), the security
+   policy/isolation fields, `pqc_policy`, signature status, and external-template fields.
+6. **Environment**: every Git and verification command runs with credential-like environment
    variables removed. In sandbox mode, `HOME`, `USERPROFILE`, `TMP`/`TEMP`, XDG dirs and
    npm/pip/Go caches are redirected to `workspace/.sandbox/<repo_name>/`. All Git commands use
    an empty private hooks path and `core.fsmonitor=false`, so target-controlled hooks cannot
    run.
-6. **Branch**: if already on `branch`, keep it; otherwise check out the existing branch, or
+7. **Branch**: if already on `branch`, keep it; otherwise check out the existing branch, or
    create it with `git checkout -b`.
-7. **Write files**: resolve each path with `safe_target()`, reject binary content and files
+8. **Write files**: resolve each path with `safe_target()`, reject binary content and files
    above `max_file_size_kb` (defense-in-depth check at write time), then write UTF-8 with `\n`
    newlines, creating parent directories as needed.
-8. **Delete paths**: for each existing path, run `git rm -r --quiet -- <path>`.
-9. **Verify**: run each command in `commands` in the repository directory (via the shell, or
-   inside the container when `container_sandbox` is enabled), with `command_timeout` per
-   command. The first failure stops verification.
-10. **Rollback on failure**: `git reset --hard HEAD` restores tracked files and staged deletions,
-    and newly created untracked files from the Work Order are removed along with empty parent
-    directories. Status becomes `failed` or `failed_verification`; no commit is made.
-11. **Commit**: stage written files with `git add -- <written files>` (deletions were already
+9. **Delete paths**: for each existing path, run `git rm -r --quiet -- <path>`.
+10. **Verify**: run each command in `commands` in the repository directory (via the shell, or
+    inside the container when `container_sandbox` is enabled), with `command_timeout` per
+    command. The first failure stops verification.
+11. **Rollback on failure**: `git reset --hard HEAD` restores tracked files and staged deletions,
+    and newly created untracked files declared by the Work Order are removed along with empty
+    parent directories. Other untracked files created by commands are **not** deleted; they are
+    listed in `untracked_after_rollback`. Status becomes `failed` or `failed_verification`; no
+    commit is made.
+12. **Commit**: stage written files with `git add -- <written files>` (deletions were already
     staged by `git rm`). If nothing is staged, status is `no_changes` and the existing patch path
     is preserved if present. Otherwise commit with `-m commit_message` using the local identity
     `Cloud Civilization <civilization@localhost>` (via `git -c` overrides, without changing the
     repository's configured identity).
-12. **Patch**: write the full `git format-patch -1 --stdout` output to
+13. **Patch**: write the full `git format-patch -1 --stdout` output to
     `workspace/<repo_name>-<branch-with-slashes-replaced>.patch` without truncation.
-13. **Report**: write `workspace/<repo_name>-build-report.json` and return exit code `0` for
-    `committed` / `no_changes` or `1` for failures (including sandbox/container policy
+14. **Report**: write `workspace/<repo_name>-build-report.json` and return exit code `0` for
+    `committed` / `no_changes` or `1` for failures (including sandbox/container/isolation policy
     rejection).
 
 Build report fields include: `work_order`, `target_repo`, `repo_dir`, `branch`, `started_at`,
 `finished_at`, `status`, `sandbox`, `env_scrubbed`, `container_sandbox`, `container_image`,
-`container_engine`, `workorder_signature`, `steps` (command, exit code, stdout/stderr tails,
-seconds, timed_out, and container metadata when applicable), `files_written`, `files_removed`,
-`commit`, `patch`, and `rolled_back` when applicable.
+`container_engine`, `workorder_signature`, `workorder_signature_status`,
+`workorder_signature_summary`, `pqc_policy`, `security_policy`, `execution_policy`, `isolation`,
+`legacy_host_execution`, `legacy_host_acknowledged`, `isolation_warnings`,
+`allow_external_templates`, `external_templates`, `steps` (command, exit code, stdout/stderr
+tails, seconds, timed_out, and container metadata when applicable), `files_written`,
+`files_removed`, `commit`, `patch`, `rolled_back`, and `untracked_after_rollback` when
+applicable.
 
 ### Draft assistant
 
@@ -370,6 +407,8 @@ directly on the host:
 
 ```text
 docker|podman run --rm --network=none \
+  --cap-drop=ALL --security-opt=no-new-privileges --read-only \
+  --pids-limit=256 --memory=2g --cpus=2 --pull=never \
   -v <repo>:/work --workdir /work \
   --tmpfs /tmp \
   -e HOME=/tmp -e TMPDIR=/tmp -e CI=true \
@@ -383,15 +422,38 @@ Selection and limits:
   `CLOUD_CIVILIZATION_CONTAINER_ENGINE`, or `auto` which picks `docker` then `podman` from
   `PATH`. If none is found, the run fails closed before repository mutation.
 - Image: `--container-image` (highest priority), else Work Order `container_image`, else
-  `python:3.12-slim`. The image must already include the project toolchain; the pipeline does
-  not build images or install dependencies inside them.
-- The repository directory is bind-mounted read-write at `/work` (so verification can create
-  caches/pubspec artifacts and Builder can clean up on rollback). It is **not** a read-only
-  mount.
+  `python:3.12-slim`. The image must already include the project toolchain and be present
+  locally: `--pull=never` prevents implicit registry pulls, and the pipeline does not build
+  images or install dependencies inside them.
+- The container root filesystem is read-only (`--read-only`) with writable `/tmp` and `/work`;
+  the repository directory is bind-mounted read-write at `/work` (so verification can write
+  build artifacts and Builder can clean up on rollback). All Linux capabilities are dropped, privilege
+  escalation is blocked (`no-new-privileges`), and resource limits cap PIDs, memory, and CPUs.
+- The same command allowlist as host-sandbox mode is enforced before any command runs; container
+  mode no longer skips `validate_commands`.
 - `--network=none` blocks outbound network access for commands in the container, but it is not
-  a VM, the container shares the host kernel, and `--user` is skipped on Windows. Do not treat
+  a VM, the container shares the host kernel, `--user` is skipped on Windows, and engines that
+  do not support a hardening flag will fail the run rather than silently drop it. Do not treat
   it as a substitute for reviewing untrusted code in a dedicated VM when the threat model
   requires kernel isolation.
+
+### Execution isolation policy
+
+`[security] execution_policy` (or `--security-policy default|require-sandbox|strict`):
+
+- `default` — backward compatible. If neither sandbox nor container mode is active and the Work
+  Order has commands, commands run on the host with an `isolation_warnings` entry and
+  `legacy_host_execution: true` recorded in reports.
+- `require-sandbox` (alias `--require-sandbox`) — fail closed unless the hardened container
+  sandbox is active. Host execution is allowed only with an explicit
+  `--acknowledge-legacy-host` / `[security] legacy_host_acknowledged = true`, which is warned
+  and recorded. Host-sandbox-only mode is not sufficient for this policy.
+- `strict` — commands must run in the container sandbox; host and host-sandbox-only execution
+  are rejected. Work Orders without commands resolve as `isolation: "none"`.
+
+`CLOUD_CIVILIZATION_SECURITY_POLICY` sets the policy for an invocation; explicit CLI flags win.
+The Orchestrator validates the policy up front and forwards security/PQC/plugin flags to its
+Builder and Reviewer children.
 
 ## Reviewer and Orchestrator Integration
 
@@ -414,7 +476,12 @@ If `commands` is empty, the Reviewer falls back to auto-detecting a test command
 `npm test`, `go test ./...`, `pytest -q`, or `python -m unittest discover ...`), and records
 tests as skipped if nothing is detected. The Reviewer always scrubs the environment for test
 and Git commands and writes `sandbox`, `env_scrubbed`, `container_sandbox`, `container_engine`,
-and `container_image` fields into `workspace/<repo_name>-review-report.json`.
+`container_image`, execution-isolation fields (`security_policy`, `execution_policy`,
+`isolation`, `legacy_host_execution`, `legacy_host_acknowledged`, `isolation_warnings`),
+`workorder_signature_status`, `pqc_policy`, `plugins` (plugin load report), and
+`untracked_files` into `workspace/<repo_name>-review-report.json`. The Reviewer enforces the
+same execution isolation policy and command allowlist (including in container mode) as the
+Builder, and its security-gate JSON reads are bounded.
 
 The Reviewer also:
 
@@ -459,18 +526,25 @@ and uses:
 Publication is refused unless all gates pass:
 
 1. `--approved` was passed.
-2. If a Work Order trust anchor is configured (`--workorder-pubkey` /
-   `--workorder-ed25519-pubkey`, their env vars, or policy `require_signed_workorders`), the Work
+2. The PQC Work Order signature policy is satisfied: when a trust anchor is configured
+   (`--workorder-pubkey` / `--workorder-ed25519-pubkey`, their env vars, policy
+   `require_signed_workorders`, `require_verified_signatures`, or the `strict` profile), the Work
    Order has valid ML-DSA (and Ed25519 for hybrid v2) signature(s) from a trusted key over the
    current Work Order and `from` templates; otherwise publication fails closed before pushing.
+   Unverified signatures in a verified-signature policy require the explicit
+   `allow_unverified_signatures` acknowledgment and are recorded in the report.
 3. Pipeline status is `awaiting_human_approval` (if already `published`, the Publisher returns
-   `already_published` with the existing report instead of publishing again).
+   `already_published` with the existing report instead of publishing again). Pipeline and review
+   gate artifacts are read with bounded strict JSON parsing; missing, malformed, oversized, or
+   deeply nested gate JSON fails closed.
 4. Review verdict is `APPROVE` with `blocking_count == 0`. The review report must be bound to
    the exact revision: `head_commit` matches current `HEAD`, `base_commit` matches the local base
    branch, and `workorder_sha256` matches the current Work Order digest (including `from`
    templates). If code or the Work Order changed after review, or the branch was rebased, the old
    approval is stale and publication fails before any push; re-run the Reviewer.
 5. The working tree has no uncommitted tracked changes and is on the Work Order branch.
+   Untracked files are not pushed and do not block publication, but they are recorded in
+   `untracked_files` and a warning is logged so leftovers are visible.
 6. The branch has commits ahead of the base branch and the base exists.
 7. After `git fetch origin <base>`, the upstream base has not advanced relative to the local
    base. If it advanced, publication fails with both SHAs unless `--auto-rebase` is passed.
@@ -493,7 +567,9 @@ The Publisher pushes the branch to the `fork` remote (never to `origin`) with
 opens a PR with `gh pr create` plus optional `--draft`, `--label`, and `--reviewer`, then writes
 `workspace/<repo_name>-publish-report.json` (including `draft`, `labels`, `reviewers`,
 `updated_existing`, `rebased`, `reviewed_commit`, `reviewed_base_commit`, `workorder_sha256`,
-`approval`, `force_with_lease`, `workorder_signature`, `notifications`), generates the HTML report
+`approval`, `force_with_lease`, `workorder_signature`, `workorder_signature_status`,
+`workorder_signature_summary`, `pqc_policy`, `security_policy`, `allow_external_templates`,
+`untracked_files`, `notifications`), generates the HTML report
 and dashboard, appends a publish stage to the pipeline state, transitions the pipeline to
 `published`, sends configured notifications, and syncs collective memory.
 

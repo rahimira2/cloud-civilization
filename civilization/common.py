@@ -16,18 +16,37 @@ from typing import Any
 
 DEFAULT_WORKSPACE = None  # resolved lazily so ROOT can be detected first
 WORKSPACE_ENV = "CLOUD_CIVILIZATION_WORKSPACE"
+HOME_ENV = "CLOUD_CIVILIZATION_HOME"
+DEFAULT_HOME_DIR_NAME = ".cloud-civilization"
 
 
-def _detect_root() -> Path:
-    """Return the repository root (or the current directory for packaged installs)."""
-    candidate = Path(__file__).resolve().parents[1]
-    if (candidate / "agents").is_dir() or (candidate / "memory").is_dir():
+def _detect_root(package_file=None, environ=None, home=None) -> Path:
+    """Return the source checkout root or an explicit user data directory.
+
+    Source checkouts are detected by the presence of ``agents/``, ``memory/``,
+    or ``pyproject.toml`` next to the package. Packaged/installed runs never
+    silently fall back to the current working directory; they use
+    ``CLOUD_CIVILIZATION_HOME`` or ``~/.cloud-civilization`` instead.
+    """
+    env = os.environ if environ is None else environ
+    override = env.get(HOME_ENV)
+    if override:
+        return Path(override).expanduser().resolve()
+    package_path = Path(package_file) if package_file is not None else Path(__file__)
+    candidate = package_path.resolve().parents[1]
+    if (
+        (candidate / "agents").is_dir()
+        or (candidate / "memory").is_dir()
+        or (candidate / "pyproject.toml").is_file()
+    ):
         return candidate
-    return Path.cwd().resolve()
+    base_home = Path(home).expanduser() if home is not None else Path.home()
+    return (base_home / DEFAULT_HOME_DIR_NAME).resolve()
 
 
 ROOT = _detect_root()
 DEFAULT_WORKSPACE = ROOT / "workspace"
+MAX_JSON_BYTES = 16 * 1024 * 1024
 
 
 class CivilizationError(Exception):
@@ -211,15 +230,85 @@ def resolve_workspace(explicit: str | os.PathLike[str] | None = None) -> Path:
     return DEFAULT_WORKSPACE
 
 
-def read_json(path, default: Any = None) -> Any:
-    """Read a JSON file, returning *default* if it is missing or invalid."""
-    path = Path(path)
+def _load_json_file(path: Path, max_bytes: int, max_depth: int) -> Any:
     if not path.exists():
-        return default
+        raise FileNotFoundError(str(path))
+    if not path.is_file():
+        raise OSError(f"not a regular file: {path}")
+    size = path.stat().st_size
+    if size > max_bytes:
+        raise ValueError(f"JSON file exceeds maximum size of {max_bytes} bytes ({size} bytes)")
+    raw = path.read_bytes()
+    if len(raw) > max_bytes:
+        raise ValueError(f"JSON file exceeds maximum size of {max_bytes} bytes ({len(raw)} bytes)")
+    text = raw.decode("utf-8-sig")
+    check_json_nesting_depth(text, max_depth=max_depth)
+    return json.loads(text)
+
+
+def load_json_bounded(
+    path,
+    *,
+    max_bytes: int = MAX_JSON_BYTES,
+    max_depth: int = MAX_JSON_NESTING_DEPTH,
+) -> Any:
+    """Read a bounded JSON file or raise a subclasses-of-``OSError``/``ValueError`` error.
+
+    Raises ``FileNotFoundError`` when missing, ``OSError`` for non-regular files, and
+    ``ValueError`` for oversized, deeply nested, or invalid UTF-8/JSON. Callers that need a
+    sturdy policy boundary should prefer :func:`read_json_strict` (which maps these to a
+    ``CivilizationError``) or contain these exceptions themselves.
+    """
+    return _load_json_file(Path(path), max_bytes=max_bytes, max_depth=max_depth)
+
+
+def read_json(
+    path,
+    default: Any = None,
+    *,
+    max_bytes: int = MAX_JSON_BYTES,
+    max_depth: int = MAX_JSON_NESTING_DEPTH,
+) -> Any:
+    """Read a bounded JSON file, returning *default* if it is missing or invalid.
+
+    The read is capped in bytes and nesting depth so corrupt or hostile
+    workspace artifacts cannot exhaust memory or the Python recursion limit.
+    Security-gate callers should prefer :func:`read_json_strict` so unreadable
+    evidence fails closed with a structured error instead of silently defaulting.
+    """
+    path = Path(path)
     try:
-        return json.loads(path.read_text(encoding="utf-8-sig"))
-    except (json.JSONDecodeError, OSError):
+        return _load_json_file(path, max_bytes=max_bytes, max_depth=max_depth)
+    except (ValueError, OSError, RecursionError):
         return default
+
+
+def read_json_strict(
+    path,
+    *,
+    max_bytes: int = MAX_JSON_BYTES,
+    max_depth: int = MAX_JSON_NESTING_DEPTH,
+    missing_ok: bool = False,
+) -> Any:
+    """Read bounded JSON or raise ``CivilizationError`` with code ``json_invalid``.
+
+    With ``missing_ok=True`` a missing file returns ``None``; corrupt, oversized,
+    deeply nested, or non-UTF-8 files still fail closed.
+    """
+    path = Path(path)
+    try:
+        return _load_json_file(path, max_bytes=max_bytes, max_depth=max_depth)
+    except FileNotFoundError as exc:
+        if missing_ok:
+            return None
+        raise CivilizationError(f"JSON file not found: {path}", code="json_missing") from exc
+    except RecursionError as exc:
+        raise CivilizationError(
+            f"cannot parse JSON file {path}: nesting exceeds maximum depth {max_depth}",
+            code="json_invalid",
+        ) from exc
+    except (ValueError, OSError) as exc:
+        raise CivilizationError(f"cannot read JSON file {path}: {exc}", code="json_invalid") from exc
 
 
 def write_json(path, data: Any) -> None:

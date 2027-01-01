@@ -67,8 +67,10 @@ accept `--json`.
 Errors and invalid verifications exit `1` and emit `{"status": "error" | "invalid", ...}` in JSON
 mode. `scan` and `plan` also exit `1` when `--fail-on` is triggered (see
 [CBOM, SARIF and CI gating](#cbom-sarif-and-ci-gating)).
-Global flags `--require-native` and `--allow-reference` override the `[pqc]` policy for a single
-invocation (see [PQC policy](#pqc-policy-and-hardening)).
+Global flags `--require-native`, `--allow-reference`, `--pqc-profile default|strict`,
+`--require-signed-workorders`, `--require-verified-signatures`, and
+`--allow-unverified-signatures` override the `[pqc]` policy for a single invocation (see
+[PQC policy](#pqc-policy-and-hardening)).
 
 ## Backends (`civilization/pqc_backend.py`)
 
@@ -128,20 +130,41 @@ hedged-signing sanity, and (for reference) the known-answer checks in `pqcrypto.
 
 ```toml
 [pqc]
+profile = "strict"                  # "default" or "strict" preset (see below)
 require_native_backend = true       # never fall back to the pure-Python reference backend
 allowed_backends = ["pqcrypto"]     # subset of reference/pqcrypto/oqs (empty = all)
 require_signed_workorders = true    # Builder/Publisher require a trusted Work Order key
+require_verified_signatures = true  # reject signed-but-unverified Work Orders
+allow_unverified_signatures = false # explicit acknowledgment for unverified signatures
 allow_reference_dem = false         # require aes-256-gcm envelopes
 allow_pq_ots = false                # disable the one-time reference-only signature scheme
 ```
 
-Defaults keep backward compatibility: `require_native_backend=false`,
-`allowed_backends=[]`, `require_signed_workorders=false`, `allow_reference_dem=true`,
-`allow_pq_ots=true`. `--require-native` and `--allow-reference` override the config for one
-invocation (`--allow-reference` re-enables reference even when the config disables it).
-Conflicting config (for example `require_native_backend = true` with no native backend in
-`allowed_backends`) is rejected when loading config. Library callers can use
-`pqc_policy.policy_scope({...})`; without an active scope the permissive defaults apply.
+**Profiles.** `profile = "default"` keeps the backward-compatible permissive defaults:
+`require_native_backend=false`, `allowed_backends=[]`, `require_signed_workorders=false`,
+`require_verified_signatures=false`, `allow_unverified_signatures=false`,
+`allow_reference_dem=true`, `allow_pq_ots=true`. `profile = "strict"` (or
+`--pqc-profile strict`) sets `require_native_backend=true` (with `allowed_backends=[]`, so only
+native `pqcrypto`/`oqs` backends satisfy it), `require_signed_workorders=true`,
+`require_verified_signatures=true`, `allow_unverified_signatures=false`,
+`allow_reference_dem=false`, and `allow_pq_ots=false`.
+Explicit per-key config values and CLI flags override the profile baseline. With
+`require_verified_signatures = true`, a Work Order signed without a configured trust anchor is
+rejected before mutation/push unless `allow_unverified_signatures = true` (or
+`--allow-unverified-signatures`) is explicitly set; the acknowledgment is recorded in reports.
+
+`--require-native` and `--allow-reference` override the config for one invocation
+(`--allow-reference` re-enables reference even when the config disables it). Conflicting config
+(for example `require_native_backend = true` with no native backend in `allowed_backends`) is
+rejected when loading config. Library callers can use `pqc_policy.policy_scope({...})`; without
+an active scope the permissive defaults apply.
+
+**Visibility.** `pqc scan` reports include `pqc_policy` (effective policy plus
+`reference_backend_allowed`, `reference_dem_allowed`, and signature-policy flags) and `plugins`
+(plugin load report). File-operation reports (keygen/sign/verify/encrypt/decrypt/Work Order
+signing/verification) include the resolved `backend`. Builder, Reviewer, and Publisher reports
+record `pqc_policy`, `workorder_signature_status`, and `workorder_signature_summary` (for
+example `unsigned`, `unverified`, or `verified`).
 
 Additional hardening in `pqc_ops`:
 
@@ -343,6 +366,8 @@ The scan report contains:
 - `quantum_risk` (highest severity or `none`), `quantum_broken_count`
 - `findings`, `schemes_detected`, `categories_detected`, `manifest_packages`
 - `summary`: `by_scheme`, `by_category`, `by_severity`
+- `pqc_policy`: effective policy summary, and `plugins`: current plugin load report
+  (`enabled`, `plugins`, `skipped`)
 
 ## CBOM, SARIF and CI gating
 
@@ -578,7 +603,11 @@ Order and templates; otherwise the command fails closed before mutating the repo
 pushing. Without a trust anchor, signed Work Orders are accepted but recorded as `unverified` in
 Builder/Publisher reports; unsigned Work Orders behave as before. Policy
 `[pqc] require_signed_workorders = true` makes a trust anchor mandatory in Builder/Publisher even
-when no key flag is passed. Signing never bypasses Builder, Reviewer or the human approval gate.
+when no key flag is passed. `require_verified_signatures = true` also rejects a signed but
+unverified Work Order unless `allow_unverified_signatures = true` / `--allow-unverified-signatures`
+is explicitly set (warned and recorded), and `profile = "strict"` enables those requirements plus
+native-only backends and disabled `reference-dem`/`pq-ots`. Signing never bypasses Builder,
+Reviewer or the human approval gate.
 
 ## Reference toolkit (`civilization/pqcrypto.py`)
 
@@ -657,10 +686,12 @@ keys.
   the selected backend plus native backend availability.
 - **Draft assistant**: when PQC artifacts exist, `draft` adds a "Post-quantum cryptography"
   section to the context pack and `context["pqc"]` (`scan`/`plan`) to the draft Work Order.
-- **Builder/Publisher**: optional Work Order ML-DSA (v1) or hybrid ML-DSA + Ed25519 (v2)
+- **Builder/Reviewer/Publisher**: optional Work Order ML-DSA (v1) or hybrid ML-DSA + Ed25519 (v2)
   signature verification with single or rotated trust anchors, enforced fail-closed when
-  configured (`--workorder-pubkey` / `--workorder-ed25519-pubkey`, env vars, or policy
-  `require_signed_workorders`); status is recorded in `workorder_signature` in reports.
+  configured (`--workorder-pubkey` / `--workorder-ed25519-pubkey`, env vars, policy
+  `require_signed_workorders`/`require_verified_signatures`, or `pqc.profile = "strict"`);
+  status is recorded in `workorder_signature`, `workorder_signature_status`, and
+  `workorder_signature_summary`, together with the effective `pqc_policy` in reports.
 
 ## Production guidance
 
@@ -713,9 +744,11 @@ keys.
   standardized AEADs. Encrypted key files rely on optional `cryptography` and on passphrase
   quality; best-effort zeroization and OS ACL/DPAPI helpers cannot guarantee memory or disk
   secrecy. Prefer an HSM/KMS or OS key store.
-- Default policy is backward compatible and permissive; production deployments should enable
-  `require_native_backend` (or an `allowed_backends` restriction), `allow_reference_dem = false`,
-  `require_signed_workorders = true` and consider `allow_pq_ots = false`.
+- Default policy is backward compatible and permissive; production deployments should use the
+  `strict` profile (or enable `require_native_backend`, `require_signed_workorders`,
+  `require_verified_signatures`, `allow_reference_dem = false`, `allow_pq_ots = false`, and an
+  `allowed_backends` restriction) explicitly. The reference backend remains non-production even
+  under `strict`; `strict` only prevents silent fallback and unverified-signature acceptance.
 - The scanner combines line regexes with manifest/config/SSH/PEM/x509/TLS/obsolete-draft
   detectors; it still skips binaries/build/vendor directories, can miss custom, obfuscated or
   compiled crypto, and can flag documentation/comments. PEM/OpenSSH body lines are skipped, but
@@ -738,6 +771,7 @@ keys.
   libraries.
 - PQC artifacts are advisory and never bypass the Builder, Reviewer or human approval gates.
   Work Order signature enforcement is opt-in via a trust anchor or policy; without either,
-  signatures are reported as unverified.
+  signatures are reported as `unverified` (signed) or `unsigned`, and `require_verified_signatures`
+  / the `strict` profile reject unverified signatures unless explicitly acknowledged.
 - Full `pqc selftest` on the reference backend takes a few seconds because ML-DSA-65/87 and
   ML-KEM-768 are pure Python; `--quick` is used by `doctor` to stay fast.

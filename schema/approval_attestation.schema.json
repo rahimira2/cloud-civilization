@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rahimira2/cloud-civilization/blob/main/schema/approval_attestation.schema.json",
+  "title": "Cloud Civilization contract: approval_attestation",
+  "description": "Human-signed approval attestation binding review, commits, Work Order and policy version.",
+  "x-schema-version": "cloud-civilization/approval_attestation/v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "attestation_type",
+    "attestation_id",
+    "actor_id",
+    "actor_kind",
+    "decision",
+    "repo_name",
+    "branch",
+    "head_commit",
+    "base_commit",
+    "workorder_sha256",
+    "review_report_sha256",
+    "review_attestation_sha256",
+    "policy_version",
+    "issued_at",
+    "signature"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "cloud-civilization/approval_attestation/v1"
+    },
+    "attestation_type": {
+      "type": "string",
+      "const": "approval"
+    },
+    "attestation_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{8,128}$"
+    },
+    "actor_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_.:-]{0,63}$"
+    },
+    "actor_kind": {
+      "type": "string",
+      "const": "human"
+    },
+    "decision": {
+      "type": "string",
+      "const": "approve"
+    },
+    "repo_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "branch": {
+      "type": "string",
+      "minLength": 1
+    },
+    "head_commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,64}$"
+    },
+    "base_commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,64}$"
+    },
+    "workorder_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "review_report_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "review_attestation_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "policy_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "issued_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "expires_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{8,128}$"
+    },
+    "signature": {
+      "type": "object",
+      "required": [
+        "scheme",
+        "key_fingerprint",
+        "signature_b64"
+      ],
+      "properties": {
+        "scheme": {
+          "type": "string",
+          "minLength": 1
+        },
+        "backend": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key_fingerprint": {
+          "type": "string",
+          "pattern": "^(?:sha3-256:)?[0-9a-f]{64}$"
+        },
+        "signature_b64": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+        },
+        "signed_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "non_production": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": true
+    },
+    "note": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

@@ -19,8 +19,10 @@ from typing import Any
 from .common import ROOT, CivilizationError
 
 CONFIG_FILENAME = ".civilization.toml"
+MAX_CONFIG_BYTES = 2 * 1024 * 1024
 LOG_FORMATS = ("text", "json")
 CONTAINER_ENGINES = ("auto", "docker", "podman")
+EXECUTION_POLICIES = ("default", "require-sandbox", "strict")
 
 DEFAULTS: dict[str, Any] = {
     "workspace": None,
@@ -40,12 +42,30 @@ DEFAULTS: dict[str, Any] = {
         "container_image": None,
         "container_engine": "auto",
     },
+    "security": {
+        "execution_policy": "default",
+        "require_sandbox": False,
+        "allow_external_templates": False,
+        "plugins_enabled": False,
+        "plugin_allowlist": [],
+        "legacy_host_acknowledged": False,
+    },
     "pqc": {
+        "profile": "default",
         "require_native_backend": False,
         "allowed_backends": [],
         "require_signed_workorders": False,
+        "require_verified_signatures": False,
+        "allow_unverified_signatures": False,
         "allow_reference_dem": True,
         "allow_pq_ots": True,
+    },
+    "governance": {
+        "mode": "legacy",
+        "approval_policy_version": "cloud-civilization/approval-policy/v1",
+        "checkpoint_interval": 25,
+        "allow_reference_signatures": False,
+        "approval_ttl_seconds": 86400,
     },
 }
 
@@ -57,7 +77,9 @@ _TOP_LEVEL_TYPES: dict[str, tuple[type, ...]] = {
     "log_format": (str,),
     "publish": (dict,),
     "review": (dict,),
+    "security": (dict,),
     "pqc": (dict,),
+    "governance": (dict,),
 }
 
 _NESTED_TYPES: dict[str, dict[str, tuple[type, ...]]] = {
@@ -73,12 +95,30 @@ _NESTED_TYPES: dict[str, dict[str, tuple[type, ...]]] = {
         "container_image": (str, type(None)),
         "container_engine": (str,),
     },
+    "security": {
+        "execution_policy": (str,),
+        "require_sandbox": (bool,),
+        "allow_external_templates": (bool,),
+        "plugins_enabled": (bool,),
+        "plugin_allowlist": (list,),
+        "legacy_host_acknowledged": (bool,),
+    },
     "pqc": {
+        "profile": (str,),
         "require_native_backend": (bool,),
         "allowed_backends": (list,),
         "require_signed_workorders": (bool,),
+        "require_verified_signatures": (bool,),
+        "allow_unverified_signatures": (bool,),
         "allow_reference_dem": (bool,),
         "allow_pq_ots": (bool,),
+    },
+    "governance": {
+        "mode": (str,),
+        "approval_policy_version": (str,),
+        "checkpoint_interval": (int,),
+        "allow_reference_signatures": (bool,),
+        "approval_ttl_seconds": (int,),
     },
 }
 
@@ -309,6 +349,11 @@ def _validate_shape(data: dict[str, Any]) -> list[str]:
 
                 errors.extend(pqc_policy.validate_policy_section(value))
                 continue
+            if key == "governance":
+                from . import governance
+
+                errors.extend(governance.validate_governance_section(value))
+                continue
             for child_key, child_value in value.items():
                 child_path = f"{key}.{child_key}"
                 if child_key not in _NESTED_TYPES[key]:
@@ -351,6 +396,18 @@ def _validate_shape(data: dict[str, Any]) -> list[str]:
         engine = review.get("container_engine")
         if isinstance(engine, str) and engine not in CONTAINER_ENGINES:
             errors.append("'review.container_engine' must be 'auto', 'docker', or 'podman'")
+    security = data.get("security")
+    if isinstance(security, dict):
+        policy = security.get("execution_policy")
+        if isinstance(policy, str) and policy not in EXECUTION_POLICIES:
+            errors.append(
+                "'security.execution_policy' must be one of: " + ", ".join(EXECUTION_POLICIES)
+            )
+        allowlist = security.get("plugin_allowlist")
+        if isinstance(allowlist, list) and any(
+            not isinstance(item, str) or not item.strip() for item in allowlist
+        ):
+            errors.append("'security.plugin_allowlist' entries must be non-empty strings")
     return errors
 
 
@@ -405,12 +462,30 @@ CONFIG_TEMPLATE = """# Cloud Civilization project configuration (.civilization.t
 # container_image = \"python:3.12-slim\"
 # container_engine = \"auto\"        # auto, docker, or podman
 #
+# [security]
+# execution_policy = \"default\"     # default, require-sandbox, or strict
+# require_sandbox = false          # fail closed unless commands run isolated
+# allow_external_templates = false # opt-in for legacy out-of-dir files[].from
+# plugins_enabled = false          # opt-in for third-party entry-point plugins
+# plugin_allowlist = []            # distribution names allowed to load entry points
+# legacy_host_acknowledged = false # explicit ack for unsafe host execution
+#
 # [pqc]
+# profile = \"default\"               # default or strict (strict requires native + verified signatures)
 # require_native_backend = false
 # allowed_backends = []             # e.g. [\"pqcrypto\"]; empty allows all
 # require_signed_workorders = false
+# require_verified_signatures = false
+# allow_unverified_signatures = false
 # allow_reference_dem = true
 # allow_pq_ots = true
+#
+# [governance]
+# mode = \"legacy\"                     # legacy, governed, or governed-strict
+# approval_policy_version = \"cloud-civilization/approval-policy/v1\"
+# checkpoint_interval = 25            # signed ledger checkpoint interval (0 disables periodic)
+# allow_reference_signatures = false  # non-production reference ML-DSA signatures (forbidden in strict)
+# approval_ttl_seconds = 86400        # default approval expiry (0 requires explicit expires_at/ttl)
 """
 
 
@@ -505,7 +580,13 @@ def load_config(path=None, root=None) -> dict[str, Any]:
     if config_path.is_dir():
         raise ConfigError(f"config path is a directory, not a file: {config_path}")
     try:
+        if config_path.stat().st_size > MAX_CONFIG_BYTES:
+            raise ConfigError(
+                f"config file exceeds maximum size of {MAX_CONFIG_BYTES} bytes: {config_path}"
+            )
         text = config_path.read_text(encoding="utf-8-sig")
+    except ConfigError:
+        raise
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"cannot read {config_path}: {exc}") from exc
 

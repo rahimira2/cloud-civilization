@@ -34,6 +34,11 @@ The following are treated as stable within the 0.9.x line; additive fields are a
     and SARIF `codeFlows` are additive; the optional `x509` scheme uses CBOM
     `assetType: "certificate"`.
 - **Workspace artifact names** (`<name>-blueprint.json`, `<name>-build-report.json`, etc.).
+- **Trust state and schemas (v1):** schema versions use `cloud-civilization/<name>/v1` with
+  additive-compatible changes only; the state directory is `CLOUD_CIVILIZATION_STATE_DIR` or
+  `<repo>/.civilization`; ledger JSONL entries and signed review/approval attestations are
+  versioned (`schema_version`). Governance modes are additive: `legacy` remains the default,
+  and `governed`/`governed-strict` opt in to signed attestations and ledger verification.
 
 ## Additive changes
 
@@ -48,6 +53,30 @@ human-readable log text.
    migration path.
 3. Remove it in the next minor (pre-1.0) or major (post-1.0) release, with an entry in
    `docs/UPGRADE.md`.
+
+## Governance deprecation
+
+The historical password-only `--approved` publication flag is preserved in the default
+`legacy` governance mode and emits a deprecation warning; it does not provide non-repudiation
+or tamper evidence. Operators can run `civilization governance migrate --target-mode governed`
+(dry-run by default; `--apply` updates only `[governance]` keys and records a
+`governance.migrated` ledger event; re-runs are idempotent) to move to
+`[governance] mode = "governed"` (or `"governed-strict"`) with signed review/approval
+attestations and a verified local ledger; see [`docs/TRUST_AND_AUDIT.md`](TRUST_AND_AUDIT.md).
+
+## Trust layer compatibility (Phase 2.5)
+
+- Approval attestations gain optional `nonce` and `expires_at` fields. Newly created
+  approvals always include and sign them; historical v1 approvals without them remain
+  valid. `expires_at` defaults to `governance.approval_ttl_seconds` (86400); a zero default
+  requires an explicit `ttl_seconds`/`expires_at`. Expired or already-consumed approvals
+  are rejected only when those fields/events are present.
+- Ledger anchor documents use `cloud-civilization/ledger_anchor/v1`; checkpoints remain
+  `cloud-civilization/ledger_checkpoint/v1`. Anchor verification is opt-in
+  (`ledger verify --anchor <file>` / `ledger anchor-verify <file>`); existing ledgers and
+  checkpoints remain valid without an anchor.
+- `governance migrate` is additive and non-destructive: it preserves existing config
+  sections/comments, never deletes legacy artifacts, and defaults to dry-run.
 
 ## PQC backend compatibility
 

@@ -67,7 +67,7 @@
           "from": {
             "type": "string",
             "minLength": 1,
-            "description": "Template path resolved relative to the Work Order directory."
+            "description": "Template path resolved relative to the Work Order directory. Absolute paths, '..' segments, and symlink escapes are rejected unless the operator explicitly opts in with --allow-external-templates."
           }
         },
         "oneOf": [

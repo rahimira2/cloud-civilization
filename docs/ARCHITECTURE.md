@@ -64,10 +64,12 @@ flowchart TD
 | Module | Responsibility |
 | :--- | :--- |
 | `civilization/cli.py` | Argparse CLI, common flags (`--workspace`, `--json`, `--verbose`), command dispatch, user-facing error handling |
-| `civilization/common.py` | Root/workspace resolution, atomic JSON I/O, safe relative paths, subprocess runner with timeout, Git hook disabling args, base-branch detection, GitHub URL parsing, logger, JSON emitter, `CivilizationError` |
-| `civilization/sandbox.py` | Credential environment scrubbing, isolated HOME/TMP layout, executable allowlist and shell-operator policy, Docker/Podman container command builder (`--network=none`, `/work` bind mount, tmpfs `/tmp`) |
+| `civilization/common.py` | Root/workspace resolution (`CLOUD_CIVILIZATION_HOME`, source checkout, per-user default; no CWD fallback), atomic and bounded/strict JSON I/O, safe relative paths, subprocess runner with timeout, Git hook disabling args, base-branch detection, GitHub URL parsing, logger, JSON emitter, `CivilizationError` |
+| `civilization/sandbox.py` | Security/execution isolation policy (`default`, `require-sandbox`, `strict`), credential environment scrubbing, isolated HOME/TMP layout, executable allowlist and shell-operator policy (enforced in host-sandbox and container modes), hardened Docker/Podman container command builder (`--network=none`, `--cap-drop=ALL`, `no-new-privileges`, `--read-only`, resource limits, `--pull=never`, `/work` bind mount, tmpfs `/tmp`) |
+| `civilization/config.py` | `.civilization.toml` loading/validation (bounded reads), `[security]` and `[pqc]` policy defaults/validation, config template |
+| `civilization/plugins.py` | Opt-in, allowlisted third-party reviewer/scanner entry-point loading with version pins and load-report metadata |
 | `civilization/state.py` | `PipelineStatus` enum and validated state transitions |
-| `civilization/workorder.py` | Work Order schema validation (protected files, size/binary limits, container fields), safe path checks, loading |
+| `civilization/workorder.py` | Work Order schema validation (protected files, size/binary limits, container fields), safe path checks, template containment (`files[].from` inside the Work Order directory by default, explicit external opt-in), bounded template reads, loading |
 | `civilization/scout.py` | GitHub repository search through `gh search repos` |
 | `civilization/architect.py` | Acquire target (graphify clone or git fallback), optional graph extraction, structural scan, Completion Blueprint (with injected relevant lessons) |
 | `civilization/builder.py` | Execute a Work Order: optional ML-DSA Work Order signature trust gate, branch, write/delete files, verify commands under env scrub/sandbox/container, size+binary+protected-path guards, rollback, commit, patch, report |
@@ -86,9 +88,16 @@ flowchart TD
 | `civilization/pqc_ops.py` | File-based PQC operations: strict bounded parsing, v1/v2 key files (optional encrypted secret keys, Ed25519 keys), atomic/symlink-safe writes, addresses, file sign/verify (hedged option), envelope encrypt/decrypt, canonical Work Order digest and ML-DSA v1 / hybrid ML-DSA+Ed25519 v2 Work Order signing/verification, multi-key trust-anchor resolution |
 | `civilization/pqc.py` | Quantum-vulnerability scanner (line rules plus manifest/config/SSH/TLS/JWT/PEM/X.509/OpenSSH detectors), migration planner with effort estimates and Markdown/HTML renderers, CycloneDX CBOM (with dependency graph) and SARIF (`codeFlows`) builders, PQC artifact recording, migration Work Order/scaffold/context-pack generator (backend-aware bridge, optional `--sign-key`/`--ed25519-key`/`--hedged`) |
 | `civilization/loop.py` | One Scout -> filter -> Architect sweep, or a focused-project sweep that skips Scout and processes only the selected repository (and its pipeline when a Work Order exists) |
-| `civilization/memory.py` | Collective memory ledger, per-target artifact sync (including PQC summary), categorized/language-tagged lessons, search and relevance ranking, optional graphify global graph mirror |
+| `civilization/memory.py` | Collective memory ledger, per-target artifact sync (including PQC summary), categorized/language-tagged lessons, search and relevance ranking, cross-process lock for writes (`.memory.lock`), optional graphify global graph mirror |
 | `civilization/doctor.py` | Environment diagnostics: Python, git, gh, gh auth, graphify, optional container engine, workspace, memory, Work Orders, optional backend-aware quick PQC self-test |
 | `civilization/status.py` | Collect and print pipeline/build/review/publish/PQC status, active focus, and next actions per target; `--watch` refresh, `--dashboard` HTML |
+| `civilization/contracts.py` | Versioned JSON contracts, dependency-free schema validation, canonical JSON/digests, explicit legacy migrations |
+| `civilization/storage.py` | Atomic locked file storage, path confinement, JSON/JSONL stores, state-directory resolution (`CLOUD_CIVILIZATION_STATE_DIR` or `<repo>/.civilization`) |
+| `civilization/signing.py` | Identity key generation and signature verification over `pqc_ops` keys; reference ML-DSA fallback is flagged non-production |
+| `civilization/ledger.py` | Append-only hash-chained JSONL audit ledger, optional signatures, checkpoints, signed external checkpoint anchors (`ledger_anchor/v1`), verification and query helpers |
+| `civilization/identity.py` | Actor registry (human/agent/service), roles, permissions, quotas, lifecycle status, separate trust-anchor store, deterministic authorization |
+| `civilization/governance.py` | Governance modes (`legacy`/`governed`/`governed-strict`), versioned approval policy (including approval TTL), safe legacy→governed migration, signed policy decisions, local proposals/votes |
+| `civilization/attestations.py` | Signed review/approval attestations bound to report/commit/base/Work Order/policy with approval nonce/expiry and one-time-use checks, ledger verification, governed publish authorization |
 
 ## Pipeline State Machine
 
@@ -338,9 +347,9 @@ All generated state lives under the workspace (default: `<repo>/workspace`, or t
 | `<name>/` | Architect | Cloned target repository (working branch created by Builder) |
 | `<name>/graphify-out/graph.json` | graphify (optional) | Structural code graph |
 | `<name>-blueprint.json` | Architect | Summary, statistics, gaps, proposed steps, evidence, graph nodes/cycles, relevant lessons |
-| `<name>-build-report.json` | Builder | Status, steps with command results, written/removed files, commit, patch path, rollback flag, sandbox/container metadata |
+| `<name>-build-report.json` | Builder | Status, steps with command results, written/removed files, commit, patch path, rollback flag, `untracked_after_rollback`, sandbox/container/isolation metadata, security/PQC policy, signature status, external-template fields |
 | `<name>-<branch>.patch` | Builder | Full `git format-patch` output for the commit (slashes in branch replaced with `-`) |
-| `<name>-review-report.json` | Reviewer | Changed files, stats, findings, blocking count, test results, verdict, resolved base, full-scan files, relevant lessons, PR feedback |
+| `<name>-review-report.json` | Reviewer | Changed files, stats, findings, blocking count, test results, verdict, resolved base, full-scan files, relevant lessons, PR feedback, isolation/security policy fields, `plugins` load report, `pqc_policy`, signature status, `untracked_files` |
 | `<name>-workorder-draft.json` | Draft assistant | Blueprint-derived Work Order skeleton (`files: []`, `commands: []`, `draft: true`, `pr_draft: true`, `context`) |
 | `<name>-context-pack.md` | Draft assistant | Human-readable Markdown context pack (gaps, steps, evidence, lessons, PR feedback, optional PQC context, next steps) |
 | `<name>-pqc-report.json` | PQC (`pqc scan`/`plan`/`draft`/`fix`, or `--output`) | Quantum-vulnerability scan report (risk, counts, findings, schemes, categories, manifest packages, summary) |
@@ -350,7 +359,7 @@ All generated state lives under the workspace (default: `<repo>/workspace`, or t
 | `<name>-report.html` | Report / Orchestrator / Publisher | Escaped static HTML report for one target |
 | `dashboard.html` | Report / Orchestrator / Publisher / Status | Workspace-wide dashboard linking each target report |
 | `<name>-pipeline.json` | Orchestrator / Publisher | Status, repo URL, base, timestamps, stage history, `resumed_from` |
-| `<name>-publish-report.json` | Publisher | Upstream, fork, branch, base, PR URL/number, approval/publication time, `updated_existing`, labels, reviewers, notifications |
+| `<name>-publish-report.json` | Publisher | Upstream, fork, branch, base, PR URL/number, approval/publication time, `updated_existing`, labels, reviewers, notifications, security/PQC policy, signature status, `allow_external_templates`, `untracked_files` |
 | `<name>-pr-body.md` | Publisher | PR body written when creating a PR (or updating an existing open PR) |
 | `.locks/<name>.lock` | Lock | Active per-target pipeline lock (pid, token, command, acquired_at) |
 | `.sandbox/<name>/` | Builder / Reviewer | Isolated `home/`, `tmp/`, `cache/`, and Go cache directories used when `--sandbox` is enabled |
@@ -358,6 +367,15 @@ All generated state lives under the workspace (default: `<repo>/workspace`, or t
 | `last-sweep.json` | Loop | Last Scout or focused sweep summary (`focus`, `candidates_seen`, `fresh_candidates`, `selected`) |
 
 Reports store repository-relative paths via `relpath()` where possible so they remain portable.
+
+### Trust state directory
+
+Identity, trust anchors, ledger, attestations, governance policy/decisions, and proposals/votes
+live under the state directory (`CLOUD_CIVILIZATION_STATE_DIR` or `<repo>/.civilization`,
+git-ignored) rather than the workspace. See [`TRUST_AND_AUDIT.md`](TRUST_AND_AUDIT.md) for the
+full layout (`identity/`, `ledger/`, `attestations/`, `policies/`, `governance/`), API, CLI,
+governance modes, and threat limits. Legacy `workspace/`, `.civilization.toml`, and `memory/`
+layouts remain readable and are not moved automatically.
 
 ## Collective Memory
 
@@ -376,9 +394,13 @@ only when `pipeline.started_at` changes; re-syncing the same run does not inflat
 Legacy records without `last_pipeline_started_at` adopt the current run marker without an
 extra increment. `tests_passed` is `true`/`false` only when tests actually ran, otherwise `null`.
 
-Lessons are appended to both the target record/events and `memory/LESSONS.md`. If
-`graphify-out/graph.json` exists and the `graphify` CLI is available, the graph is mirrored
-into graphify's global graph with `graphify global add <graph> --as <repo_name>`.
+Lessons are appended to both the target record/events and `memory/LESSONS.md`. Writes
+(`add_lesson`, `sync_target` when it owns the write, `sync_all`) hold a cross-process lock file
+(`memory/.memory.lock`, created with `O_CREAT|O_EXCL`, with timeout and stale/dead-PID
+recovery). This prevents lost updates; lessons remain unverified inputs until the memory v2
+provenance/status model lands. If `graphify-out/graph.json` exists and the `graphify` CLI is
+available, the graph is mirrored into graphify's global graph with
+`graphify global add <graph> --as <repo_name>`.
 
 Each lesson is enriched on write and on read (legacy string/plain lessons included) with
 `category`, `language`, and `tags`:
@@ -425,11 +447,18 @@ against their targets.
 
 ## Safety Model
 
-1. **Path safety** (`workorder.py`): every written or deleted path must be relative, must not
-   contain `.`/`..` segments or NUL bytes, and must resolve inside the target repository.
+1. **Path and template safety** (`workorder.py`): every written or deleted path must be
+   relative, must not contain `.`/`..` segments or NUL bytes, and must resolve inside the target
+   repository. Every `files[].from` template must be a relative path that resolves inside the
+   Work Order directory (absolute paths, drive/UNC paths, `..`, and symlink escapes rejected).
+   Out-of-directory templates require the explicit `--allow-external-templates` /
+   `[security] allow_external_templates = true` opt-in, emit a warning, and are recorded as
+   `allow_external_templates` / `external_templates` in reports.
 2. **Declared scope** (`builder.py`): only paths listed in the Work Order are written, deleted
-   and staged. New untracked files are removed on rollback; tracked files are restored with
-   `git reset --hard HEAD`. Protected files (CI workflows under `.github/workflows` and
+   and staged. Rollback restores tracked files with `git reset --hard HEAD` and removes declared
+   new files; untracked files created by commands are not deleted and are listed in
+   `untracked_after_rollback` (Reviewer reports `untracked_files`; Publisher records and warns
+   about them). Protected files (CI workflows under `.github/workflows` and
    `.github/actions`, `package.json`, `package-lock.json`, `go.mod`, `go.sum`, `pyproject.toml`,
    requirements files, `Dockerfile*`, `Makefile*`) are refused for both writes and deletions
    unless the Work Order sets `"allow_protected_files": true`.
@@ -447,39 +476,65 @@ against their targets.
    background `&`, `;`, and newlines are rejected; sensitive env assignments are refused;
    `HOME`/`USERPROFILE`, `TMP`/`TEMP`, XDG, npm/pip/Go caches are redirected under
    `workspace/.sandbox/<repo>/`. This is defense-in-depth, not OS/container isolation.
-6. **Container sandbox** (`--container-sandbox` or Work Order `"container_sandbox": true`):
+6. **Execution isolation policy** (`sandbox.py`): `[security] execution_policy` (or
+   `--security-policy default|require-sandbox|strict`) governs whether commands may run on the
+   host. `default` keeps legacy host execution but records `legacy_host_execution: true` and an
+   `isolation_warnings` entry. `require-sandbox` fails closed unless the hardened container
+   sandbox is active or the operator passes `--acknowledge-legacy-host` /
+   `legacy_host_acknowledged = true` (warned and recorded); host-sandbox-only mode is not
+   sufficient. `strict` requires the container sandbox and never permits host execution.
+7. **Container sandbox** (`--container-sandbox` or Work Order `"container_sandbox": true`):
    verification/test commands run in Docker or Podman (`--container-engine auto|docker|podman`,
-   default `python:3.12-slim`) with `--rm --network=none`, the repo bind-mounted at `/work`,
-   `--tmpfs /tmp`, `HOME=/tmp`, `TMPDIR=/tmp`, `CI=true`, and `--user uid:gid` on POSIX. The
-   engine is resolved up front so a missing engine fails closed before any mutation. The
-   repository mount stays read-write and the container shares one network namespace; it is not
-   a VM.
-7. **Git hook isolation** (`common.hooks_disabled_args`): Builder, Reviewer and Publisher Git
+   default `python:3.12-slim`) with `--rm --network=none`, `--cap-drop=ALL`,
+   `--security-opt=no-new-privileges`, `--read-only`, `--pids-limit=256`, `--memory=2g`,
+   `--cpus=2`, `--pull=never`, the repo bind-mounted read-write at `/work`, `--tmpfs /tmp`,
+   `HOME=/tmp`, `TMPDIR=/tmp`, `CI=true`, and `--user uid:gid` on POSIX. The same command
+   allowlist as host-sandbox mode is enforced before commands run. The engine is resolved up
+   front so a missing engine fails closed before any mutation. The repository mount stays
+   read-write and containers share the host kernel; it is not a VM.
+8. **Git hook isolation** (`common.hooks_disabled_args`): Builder, Reviewer and Publisher Git
    commands pass `-c core.hooksPath=<empty dir inside .git>` and `-c core.fsmonitor=false`,
    preventing untrusted repository hooks or fsmonitor commands from executing.
-8. **Fail closed** (`builder.py`): verification failure aborts before commit; if the commit is
+9. **Fail closed** (`builder.py`): verification failure aborts before commit; if the commit is
    not produced the report status is `failed` or `failed_verification` and the exit code is `1`.
-9. **Review gate** (`reviewer.py`): critical/high findings block approval. Secrets, sensitive
-   files, `eval`/shell injection patterns, disabled TLS verification, and failing test commands
-   are treated as blocking. The Reviewer scans the **full contents** of every existing changed
-   file (up to `512 KiB`, skipping binary files), not just added diff hunks, so pre-existing
-   secrets in touched files are caught too.
-10. **Human gate** (`orchestrator.py`): the pipeline stops at `awaiting_human_approval` and has
+10. **Review gate** (`reviewer.py`): critical/high findings block approval. Secrets, sensitive
+    files, `eval`/shell injection patterns, disabled TLS verification, and failing test commands
+    are treated as blocking. The Reviewer scans the **full contents** of every existing changed
+    file (up to `512 KiB`, skipping binary files), not just added diff hunks, so pre-existing
+    secrets in touched files are caught too.
+11. **Human gate** (`orchestrator.py`): the pipeline stops at `awaiting_human_approval` and has
     no code path that pushes or opens PRs.
-11. **Publication gates** (`publisher.py`): `--approved` is required; pipeline status must be
-    `awaiting_human_approval`; review must be `APPROVE` with `blocking_count == 0`; the current
-    branch and clean working tree must match. Existing PRs for the same head branch are checked
-    across open/closed/merged states before any fork or push: an open PR is reused and updated
-    (`gh pr edit` for title/body/labels/reviewers) unless `--no-update-existing`, while merged
-    or closed PRs cause a refusal. The base branch must exist, be ahead-checked, and either match
-    `origin` or be rebased with `--auto-rebase` (conflicts abort the rebase and fail closed). An
-    existing fork must actually be a fork of the target upstream. The Publisher pushes with
-    `--force-with-lease` to the `fork` remote (never to `origin`) and can create draft PRs with
-    labels and reviewers. Reports and notifications are emitted on success.
-12. **Concurrency** (`lock.py`): a per-target lock blocks concurrent `orchestrate`/`resume` runs
-    on the same repository name; live locks require `--force-unlock`, stale locks are taken
-    over automatically.
-13. **PQC and signed Work Orders** (`pqcrypto.py`, `pqc_backend.py`, `pqc_policy.py`, `pqc_ops.py`):
+12. **Publication gates** (`publisher.py`): approval is required — in `legacy` mode the
+    deprecated `--approved` flag; in `governed`/`governed-strict` modes verified signed review
+    and signed human approval attestations plus a verified ledger (`--approved` is ignored);
+    pipeline and review gate
+    JSON is read with bounded strict parsing and fails closed when missing, malformed, oversized,
+    or deeply nested; pipeline status must be `awaiting_human_approval`; review must be
+    `APPROVE` with `blocking_count == 0`; the current branch and clean tracked working tree must
+    match (untracked files are recorded and warned about but not pushed). Existing PRs for the
+    same head branch are checked across open/closed/merged states before any fork or push: an
+    open PR is reused and updated (`gh pr edit` for title/body/labels/reviewers) unless
+    `--no-update-existing`, while merged or closed PRs cause a refusal. The base branch must
+    exist, be ahead-checked, and either match `origin` or be rebased with `--auto-rebase`
+    (conflicts abort the rebase and fail closed). An existing fork must actually be a fork of
+    the target upstream. The Publisher pushes with `--force-with-lease` to the `fork` remote
+    (never to `origin`) and can create draft PRs with labels and reviewers. Reports and
+    notifications are emitted on success.
+13. **Concurrency and artifact bounds** (`lock.py`, `memory.py`, `common.py`): a per-target lock
+    blocks concurrent `orchestrate`/`resume` runs on the same repository name; live locks
+    require `--force-unlock`, stale locks are taken over automatically. Collective memory writes
+    (`add_lesson`, `sync_target`, `sync_all`) additionally hold a cross-process
+    `memory/.memory.lock` lock file with stale-lock recovery. Workspace/report/memory JSON reads
+    are bounded (`common.MAX_JSON_BYTES`, nesting depth 64) and workspace root resolution honors
+    `CLOUD_CIVILIZATION_HOME`, a detected source checkout, or a per-user default directory —
+    never an implicit fallback to the current working directory.
+14. **Plugin trust** (`plugins.py`): third-party reviewer/scanner entry points are disabled by
+    default. Loading requires explicit opt-in (`--enable-plugins`, `[security] plugins_enabled`,
+    or `CLOUD_CIVILIZATION_ENABLE_PLUGINS`) **and** a non-empty distribution allowlist (optional
+    `name==version` pins via `--plugin-allowlist`, `[security] plugin_allowlist`, or
+    `CLOUD_CIVILIZATION_PLUGIN_ALLOWLIST`). Loaded plugin distribution/version/entry points are
+    recorded in review and scan reports; invalid or failing plugins are contained.
+15. **PQC and signed Work Orders** (`pqcrypto.py`, `pqc_backend.py`, `pqc_policy.py`, `pqc_ops.py`):
     the pure-Python reference fallback is not constant-time, not independently audited, and not
     ACVP/CAVP validated (the bundled NIST ACVP FIPS 203/204 KAT subset and locally generated
     Wycheproof-style edge tests are regression testing only);
@@ -488,7 +543,11 @@ against their targets.
     allowed by policy; they are exercised by a separate `native-pqc` CI job and are not
     FIPS-validated merely by being installed. PQC policy (`[pqc]` config, `--require-native` /
     `--allow-reference`) can require native backends, forbid `reference-dem`/`pq-ots` and require
-    signed Work Orders. `pq-ots` is single-use and reference-only; `seal`/`open_sealed` and
+    signed Work Orders. `pqc.profile = "strict"` (or `--pqc-profile strict`) enforces native
+    backend only, signed Work Orders, verified signatures (`require_verified_signatures`), and
+    disables reference DEM/`pq-ots`; an unverified signature requires the explicit
+    `allow_unverified_signatures` / `--allow-unverified-signatures` acknowledgment and is
+    recorded. `pq-ots` is single-use and reference-only; `seal`/`open_sealed` and
     `reference-dem` envelopes are reference constructions, not standardized AEADs. Key files may
     be encrypted locally (v2) and are written atomically; this is not an HSM/KMS. PQC scan/plan
     artifacts are advisory: the generated Work Order is a draft (`draft: true`, `pr_draft: true`,
@@ -496,16 +555,31 @@ against their targets.
     approval gate. Work Orders can be signed with ML-DSA (v1) or hybrid ML-DSA + Ed25519 (v2)
     over the canonical Work Order digest + `from` template digests; `build`/`orchestrate`/
     `resume`/`retry`/`publish` fail closed when a trust anchor or policy requires verification
-    (`--workorder-pubkey` / `--workorder-ed25519-pubkey`, the env vars, or
-    `require_signed_workorders`) and the signature is missing, tampered, hybrid-downgraded, or
-    from another key/scheme. Without a trust anchor, signatures are reported as `unverified` and
-    the normal gates remain in force. `pqc rekey-workorder` rotates the signing key (or adds an
-    Ed25519 component to move v1 -> hybrid v2) only after fail-closed verification of the
-    previous signature unless `--force` is explicit; the old trust anchor must remain in the
-    verification set until rotation completes. The reference primitives are checked against an
-    expanded official NIST ACVP FIPS 203/204 KAT subset and locally generated Wycheproof-style
-    edge-case tests (regression testing only, not certification or proof of side-channel
-    resistance).
+    (`--workorder-pubkey` / `--workorder-ed25519-pubkey`, the env vars,
+    `require_signed_workorders`, `require_verified_signatures`, or the `strict` profile) and the
+    signature is missing, tampered, hybrid-downgraded, or from another key/scheme. Without a
+    trust anchor, signatures are reported as `unverified` (signed) or `unsigned` and the normal
+    gates remain in force. Builder/Publisher reports record the effective `pqc_policy` and
+    signature status/summary; Reviewer and scan reports record `pqc_policy` and the `plugins`
+    load report. `pqc rekey-workorder`
+    rotates the signing key (or adds an Ed25519 component to move v1 -> hybrid v2) only after
+    fail-closed verification of the previous signature unless `--force` is explicit; the old
+    trust anchor must remain in the verification set until rotation completes. The reference
+    primitives are checked against an expanded official NIST ACVP FIPS 203/204 KAT subset and
+    locally generated Wycheproof-style edge-case tests (regression testing only, not
+    certification or proof of side-channel resistance).
+16. **Governed approval and audit ledger** (`identity.py`, `ledger.py`, `attestations.py`,
+    `governance.py`): `[governance] mode` defaults to `legacy` (the historical `--approved`
+    path, which emits a deprecation warning). In `governed`/`governed-strict` modes the
+    publisher verifies signed review and signed human approval attestations against the current
+    branch/commit/base/Work Order/review report, an active trust anchor, separation of duties
+    (reviewer/builder actors cannot approve; approver must be human), and a verified
+    hash-chained ledger before any network/`gh` action; failure raises `approval_invalid` and
+    aborts. `governed-strict` additionally rejects reference/non-production signatures and
+    requires a signed ledger checkpoint covering the approval. The ledger and trust state are
+    local files: tamper-evident, not tamper-proof, with no external anchoring or HSM/KMS.
+    Identity/roles/quotas/trust and ledger operations are available via
+    `identity ...` and `ledger verify|head|show|checkpoint`.
 
 ## Error Handling and Exit Codes
 
@@ -520,6 +594,7 @@ against their targets.
 | `draft`, `cleanup`, `report`, `feedback` | `0` on success; `1` on error (missing blueprint, invalid repo name, failed `gh pr view`, etc.) |
 | `pqc` | `scan`, `plan`, `draft`, `fix`, `backend`, `keygen`, `keygen-ed25519`, `address`, `sign`, `encrypt`, `decrypt`, `sign-workorder`, `rekey-workorder`, `bench`: `0` on success; `1` on error (missing path, `draft`/`fix` on a file, invalid output, unavailable/disallowed backend, bad key/envelope, bad bench iterations, failed old-signature verification on rekey, etc.). `scan`/`plan` also exit `1` when `--fail-on` is triggered (outputs, including `--markdown`/`--html` reports, are still written). `verify`/`verify-workorder`: `0` when valid; `1` when invalid or on error. `selftest`: `0` when all checks pass; `1` when any check fails |
 | `memory` | `0` on success; `1` on error (for example, showing an unknown target) |
+| `approve`, `identity`, `ledger` | `0` on success; `1` on authorization/attestation/ledger/governance error |
 
 With `--json`, structured results are printed to stdout. Log lines go to stderr in JSON mode
 so stdout stays machine-readable. User-facing errors are reported as

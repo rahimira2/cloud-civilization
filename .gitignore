@@ -7,3 +7,8 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+
+# Local governance/trust state (identity registry, attestations, audit ledger)
+# State is per-operator and must never be committed. Override with
+# CLOUD_CIVILIZATION_STATE_DIR.
+.civilization/

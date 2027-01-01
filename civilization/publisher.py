@@ -7,7 +7,7 @@ import re
 import time
 from typing import Any
 
-from . import memory, notify, pqc_ops, pqc_policy
+from . import attestations, governance, ledger, memory, notify, pqc_ops, pqc_policy
 from . import report as report_module
 from .common import (
     ROOT,
@@ -17,6 +17,7 @@ from .common import (
     now,
     parse_github_repo,
     read_json,
+    read_json_strict,
     relpath,
     resolve_base_branch,
     resolve_workspace,
@@ -24,6 +25,7 @@ from .common import (
     write_json,
 )
 from .pqcrypto import PQCryptoError
+from .sandbox import current_security_policy
 from .state import PipelineStatus, transition
 from .workorder import WorkOrderError, load_work_order, workorder_digest
 
@@ -260,13 +262,28 @@ def publish(
     logger: Logger | None = None,
     workorder_pubkey: Any = None,
     workorder_ed25519_pubkey: Any = None,
+    state_dir=None,
 ) -> tuple[int, dict]:
     """Publish a reviewed branch as a PR after explicit approval; return (exit_code, report)."""
     workspace = resolve_workspace(workspace)
     logger = logger or Logger(prefix="PUBLISHER")
+    gov_policy = governance.current_policy()
+    gov_mode = gov_policy["mode"]
+    governed = governance.requires_attestations(gov_policy)
 
-    if not approved:
-        raise PublisherError("publishing requires explicit human approval (--approved)")
+    if governed:
+        if approved:
+            logger.warn(
+                "--approved is ignored in governance mode "
+                f"'{gov_mode}'; a verified signed human approval attestation is required"
+            )
+    else:
+        if not approved:
+            raise PublisherError("publishing requires explicit human approval (--approved)")
+        logger.warn(
+            "--approved is deprecated and runs only in legacy/local governance mode; "
+            "use signed review/approval attestations with [governance] mode = 'governed'"
+        )
 
     repo_dir = workspace / repo_name
     if not (repo_dir / ".git").exists():
@@ -277,12 +294,28 @@ def publish(
     publish_path = workspace / f"{repo_name}-publish-report.json"
     workorder_path = WORKORDERS / repo_name / "workorder.json"
 
-    pipeline = read_json(pipeline_path) or {}
-    review = read_json(review_path) or {}
+    def read_gate_json(path, label: str) -> dict:
+        # SEC-10: security-gate artifacts are read bounded and fail closed on corruption.
+        try:
+            data = read_json_strict(path)
+        except CivilizationError as exc:
+            raise PublisherError(f"{label} is missing or unreadable: {exc}") from exc
+        if not isinstance(data, dict):
+            raise PublisherError(f"{label} must be a JSON object: {relpath(path)}")
+        return data
+
+    pipeline = read_gate_json(pipeline_path, "pipeline state")
+    review = read_gate_json(review_path, "review report")
+    security_policy = current_security_policy()
+    effective_allow_external = bool(security_policy["allow_external_templates"])
     if not workorder_path.exists():
         raise PublisherError(f"no Work Order found at {relpath(workorder_path)}")
     try:
-        workorder = load_work_order(workorder_path)
+        workorder = (
+            load_work_order(workorder_path, allow_external_templates=True)
+            if effective_allow_external
+            else load_work_order(workorder_path)
+        )
     except WorkOrderError as exc:
         raise PublisherError(str(exc)) from exc
 
@@ -290,12 +323,8 @@ def publish(
     ed25519_trust_keys = pqc_ops.resolve_trusted_ed25519_pubkeys(workorder_ed25519_pubkey)
     has_trust = bool(trust_keys or ed25519_trust_keys)
     policy = pqc_policy.current_policy()
+    signed = isinstance(workorder.get("signature"), dict)
     workorder_signature = None
-    if policy["require_signed_workorders"] and not has_trust:
-        raise PublisherError(
-            "PQC policy requires signed Work Orders (require_signed_workorders=true); "
-            "pass --workorder-pubkey or set CLOUD_CIVILIZATION_WORKORDER_PUBKEY"
-        )
     if has_trust:
         try:
             workorder_signature = pqc_ops.verify_workorder_file(
@@ -315,16 +344,36 @@ def publish(
                 else ""
             )
         )
-    elif isinstance(workorder.get("signature"), dict):
+    elif signed:
         workorder_signature = {
             "status": "unverified",
             "reason": "no trusted public key configured",
         }
+    try:
+        pqc_policy.enforce_signature_policy(
+            workorder_signature,
+            signed=signed,
+            has_trust=has_trust,
+            policy=policy,
+        )
+    except PQCryptoError as exc:
+        raise PublisherError(str(exc)) from exc
+    if pqc_policy.signature_status(workorder_signature) == "unverified" and policy[
+        "allow_unverified_signatures"
+    ]:
+        logger.warn(
+            "Work Order signature is unverified and was explicitly acknowledged by policy "
+            "(allow_unverified_signatures=true)"
+        )
 
     # --- Gate 1: pipeline status -------------------------------------------
-    status = pipeline.get("status") if isinstance(pipeline, dict) else None
+    status = pipeline.get("status")
     if status == PipelineStatus.PUBLISHED.value:
-        existing = read_json(publish_path) or {}
+        try:
+            existing = read_json_strict(publish_path, missing_ok=True)
+        except CivilizationError as exc:
+            raise PublisherError(f"publish report is unreadable: {exc}") from exc
+        existing = existing if isinstance(existing, dict) else {}
         logger.info(f"already published: {existing.get('pr_url', 'unknown PR')}")
         return 0, {"status": "already_published", **existing}
     if status != PipelineStatus.AWAITING_HUMAN_APPROVAL.value:
@@ -353,6 +402,19 @@ def publish(
     code, dirty, _ = _run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=repo_dir)
     if code != 0 or dirty.strip():
         raise PublisherError("working tree has uncommitted tracked changes")
+    untracked_code, untracked_out, _ = _run(
+        ["git", "status", "--porcelain", "--untracked-files=all"], cwd=repo_dir
+    )
+    untracked = (
+        [line[3:].strip() for line in untracked_out.splitlines() if line.startswith("?? ")]
+        if untracked_code == 0
+        else []
+    )
+    if untracked:
+        logger.warn(
+            f"working tree has {len(untracked)} untracked file(s); they are not committed or "
+            "published (see report 'untracked_files')"
+        )
 
     pipeline_base = pipeline.get("base") if isinstance(pipeline, dict) else None
     if base and base != "auto":
@@ -377,7 +439,9 @@ def publish(
     head_sha = head_result[1].strip()
     base_sha = base_check[1].strip()
     try:
-        current_workorder_sha256 = workorder_digest(workorder_path)
+        current_workorder_sha256 = workorder_digest(
+            workorder_path, allow_external_templates=effective_allow_external
+        )
     except WorkOrderError as exc:
         raise PublisherError(f"could not hash Work Order for approval binding: {exc}") from exc
 
@@ -409,6 +473,57 @@ def publish(
         raise PublisherError(
             f"review was for branch '{review.get('branch')}', expected '{branch}'"
         )
+
+    # --- Governed mode: verify signed review + human approval attestations --
+    gov_verification: dict[str, Any] | None = None
+    if governed:
+        try:
+            gov_verification = attestations.verify_publish_authorization(
+                repo_name=repo_name,
+                branch=branch,
+                head_commit=head_sha,
+                base_commit=base_sha,
+                workorder_sha256=current_workorder_sha256,
+                review_report=review,
+                state_dir=state_dir,
+                policy=gov_policy,
+            )
+        except attestations.AttestationError as exc:
+            raise PublisherError(
+                f"governed publication denied: {exc}", code=exc.code, hint=exc.hint
+            ) from exc
+        logger.info(
+            f"Governed approval verified: review={gov_verification['review_attestation_id']} "
+            f"({gov_verification['reviewer_actor_id']}), "
+            f"approval={gov_verification['approval_attestation_id']} "
+            f"({gov_verification['approver_actor_id']}), "
+            f"ledger_seq={gov_verification['approval_ledger_seq']}"
+        )
+        try:
+            governance.record_policy_decision(
+                gov_policy,
+                actor_id="system:publisher",
+                subject_ids=[repo_name, gov_verification["approval_attestation_id"]],
+                decision="allow",
+                input_data={
+                    "repo_name": repo_name,
+                    "branch": branch,
+                    "head_commit": head_sha,
+                    "base_commit": base_sha,
+                    "workorder_sha256": current_workorder_sha256,
+                    "review_attestation_sha256": gov_verification["review_attestation_sha256"],
+                    "approval_attestation_sha256": gov_verification["approval_attestation_sha256"],
+                },
+                rationale=f"governed publication verification passed ({gov_mode})",
+                state_dir=state_dir,
+                ledger=ledger.AuditLedger(state_dir),
+                allow_reference=bool(gov_policy["allow_reference_signatures"]),
+                actor_kind="system",
+            )
+        except Exception as exc:  # noqa: BLE001 - fail closed if policy audit cannot be written
+            raise PublisherError(
+                f"cannot record publish policy decision: {exc}"
+            ) from exc
 
     # Refresh the upstream base and make sure it has not moved underneath us.
     code, _, fetch_err = _run(["git", "fetch", "origin", resolved_base], cwd=repo_dir, timeout=180)
@@ -535,6 +650,21 @@ def publish(
     if open_pr:
         logger.info(f"Existing open PR: {open_pr.get('url')}")
 
+    attestation_summary = None
+    if gov_verification is not None:
+        attestation_summary = {
+            "review_attestation_id": gov_verification["review_attestation_id"],
+            "review_attestation_sha256": gov_verification["review_attestation_sha256"],
+            "reviewer_actor_id": gov_verification["reviewer_actor_id"],
+            "review_ledger_seq": gov_verification["review_ledger_seq"],
+            "approval_attestation_id": gov_verification["approval_attestation_id"],
+            "approval_attestation_sha256": gov_verification["approval_attestation_sha256"],
+            "approval_nonce": gov_verification.get("approval_nonce"),
+            "approval_expires_at": gov_verification.get("approval_expires_at"),
+            "approver_actor_id": gov_verification["approver_actor_id"],
+            "approval_ledger_seq": gov_verification["approval_ledger_seq"],
+            "checkpoint_verified": gov_verification["checkpoint_verified"],
+        }
     plan = {
         "status": "dry_run",
         "repo_name": repo_name,
@@ -554,8 +684,40 @@ def publish(
         "reviewed_base_commit": base_sha,
         "workorder_sha256": current_workorder_sha256,
         "workorder_signature": workorder_signature,
+        "workorder_signature_status": pqc_policy.signature_status(workorder_signature),
+        "workorder_signature_summary": pqc_policy.signature_summary(workorder_signature),
+        "pqc_policy": pqc_policy.policy_summary(policy),
+        "security_policy": security_policy,
+        "allow_external_templates": effective_allow_external,
+        "untracked_files": untracked,
+        "governance_mode": gov_mode,
+        "governance": governance.governance_summary(gov_policy),
+        "attestations": attestation_summary,
     }
     if dry_run:
+        try:
+            ledger.record_event(
+                "publish.dry_run",
+                actor_id="system:publisher",
+                actor_kind="system",
+                subject_ids=[repo_name],
+                payload={
+                    "repo_name": repo_name,
+                    "branch": branch,
+                    "head_commit": head_sha,
+                    "base_commit": base_sha,
+                    "workorder_sha256": current_workorder_sha256,
+                    "dry_run": True,
+                    "governance_mode": gov_mode,
+                    "attestations": attestation_summary,
+                },
+                state_dir=state_dir,
+                required=governed,
+                logger=logger,
+                allow_reference=bool(gov_policy["allow_reference_signatures"]),
+            )
+        except ledger.LedgerError as exc:
+            raise PublisherError(f"cannot record publish.dry_run ledger event: {exc}") from exc
         logger.info("DRY RUN: validation passed; nothing pushed or created.")
         return 0, plan
 
@@ -716,8 +878,27 @@ def publish(
             "workorder_sha256": current_workorder_sha256,
             "reviewed_at": review.get("reviewed_at"),
             "approved_at": approved_at,
+            **(
+                {
+                    "review_attestation_id": attestation_summary["review_attestation_id"],
+                    "approval_attestation_id": attestation_summary["approval_attestation_id"],
+                    "approval_attestation_sha256": attestation_summary["approval_attestation_sha256"],
+                    "approver_actor_id": attestation_summary["approver_actor_id"],
+                }
+                if attestation_summary
+                else {}
+            ),
         },
+        "governance_mode": gov_mode,
+        "governance": governance.governance_summary(gov_policy),
+        "attestations": attestation_summary,
         "workorder_signature": workorder_signature,
+        "workorder_signature_status": pqc_policy.signature_status(workorder_signature),
+        "workorder_signature_summary": pqc_policy.signature_summary(workorder_signature),
+        "pqc_policy": pqc_policy.policy_summary(policy),
+        "security_policy": security_policy,
+        "allow_external_templates": effective_allow_external,
+        "untracked_files": untracked,
         "published_at": approved_at,
     }
     write_json(publish_path, report)
@@ -735,6 +916,34 @@ def publish(
     transition(pipeline, PipelineStatus.PUBLISHED)
     pipeline["published_at"] = now()
     write_json(pipeline_path, pipeline)
+    try:
+        ledger.record_event(
+            "publish.completed",
+            actor_id="system:publisher",
+            actor_kind="system",
+            subject_ids=[repo_name, branch],
+            payload={
+                "repo_name": repo_name,
+                "upstream": upstream,
+                "fork": fork_full,
+                "branch": branch,
+                "base": resolved_base,
+                "head_commit": head_sha,
+                "base_commit": base_sha,
+                "workorder_sha256": current_workorder_sha256,
+                "pr_url": pr_url,
+                "pr_number": pr_number,
+                "updated_existing": updated_existing,
+                "governance_mode": gov_mode,
+                "attestations": attestation_summary,
+            },
+            state_dir=state_dir,
+            required=governed,
+            logger=logger,
+            allow_reference=bool(gov_policy["allow_reference_signatures"]),
+        )
+    except ledger.LedgerError as exc:
+        raise PublisherError(f"cannot record publish.completed ledger event: {exc}") from exc
 
     try:
         memory.sync_target(repo_name, workspace=workspace, logger=logger)

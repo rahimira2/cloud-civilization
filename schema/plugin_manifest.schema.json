@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rahimira2/cloud-civilization/blob/main/schema/plugin_manifest.schema.json",
+  "title": "Cloud Civilization contract: plugin_manifest",
+  "description": "Describes a third-party plugin before opt-in loading (lifecycle hardening in Phase 5).",
+  "x-schema-version": "cloud-civilization/plugin_manifest/v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "name",
+    "version",
+    "api_version",
+    "entry_points",
+    "capabilities",
+    "permissions"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "cloud-civilization/plugin_manifest/v1"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "api_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "entry_points": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "permissions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "description": {
+      "type": "string"
+    },
+    "publisher": {
+      "type": "string"
+    },
+    "checksum": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

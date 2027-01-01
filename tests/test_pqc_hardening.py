@@ -54,7 +54,10 @@ def available_pqcrypto(name):
 
 def test_config_pqc_section_defaults_and_validation(tmp_path):
     missing = config.load_config(path=tmp_path / "missing.toml")
-    assert missing["effective"]["pqc"] == pqc_policy.default_policy()
+    assert missing["effective"]["pqc"] == {
+        "profile": "default",
+        **pqc_policy.default_policy(),
+    }
 
     valid = tmp_path / "valid.toml"
     valid.write_text(
@@ -68,9 +71,12 @@ def test_config_pqc_section_defaults_and_validation(tmp_path):
     )
     loaded = config.load_config(path=valid)
     assert loaded["effective"]["pqc"] == {
+        "profile": "default",
         "require_native_backend": True,
         "allowed_backends": ["pqcrypto", "oqs"],
         "require_signed_workorders": True,
+        "require_verified_signatures": False,
+        "allow_unverified_signatures": False,
         "allow_reference_dem": False,
         "allow_pq_ots": False,
     }

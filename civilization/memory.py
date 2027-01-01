@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import re
+import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -18,11 +22,31 @@ from .common import (
     run_command,
     write_json,
 )
+from .lock import _pid_alive
+
+
+def _record_ledger_event(
+    action: str, subject_ids: list[str], payload: dict, logger: Logger | None = None
+) -> None:
+    """Best-effort audit ledger event for collective-memory changes."""
+    from . import ledger
+
+    ledger.record_event(
+        action,
+        actor_id="system:memory",
+        actor_kind="system",
+        subject_ids=subject_ids,
+        payload=payload,
+        logger=logger,
+    )
+
 
 DEFAULT_MEMORY_DIR = ROOT / "memory"
 MEMORY_DIR_ENV = "CLOUD_CIVILIZATION_MEMORY_DIR"
 MEMORY_FILE_NAME = "civilization-memory.json"
 LESSONS_FILE_NAME = "LESSONS.md"
+MEMORY_LOCK_NAME = ".memory.lock"
+DEFAULT_MEMORY_LOCK_TIMEOUT = 30.0
 
 LANGUAGE_BY_EXT = {
     ".py": "python",
@@ -300,6 +324,73 @@ def save(data: dict, memory_dir=None) -> None:
     write_json(memory_file(memory_dir), data)
 
 
+@contextlib.contextmanager
+def memory_lock(
+    memory_dir=None,
+    timeout: float = DEFAULT_MEMORY_LOCK_TIMEOUT,
+    poll_interval: float = 0.05,
+    stale_seconds: float = 300.0,
+):
+    """Acquire a cross-process advisory lock guarding collective memory writes.
+
+    SEC-07: read-modify-write cycles (``add_lesson``, ``sync_target``, ``sync_all``) run
+    under an exclusive lock file created with ``O_CREAT|O_EXCL``. Waiting writers poll
+    until *timeout* and stale locks (dead PID or older than *stale_seconds*) are broken.
+    """
+    directory = resolve_memory_dir(memory_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / MEMORY_LOCK_NAME
+    token = uuid.uuid4().hex
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            stale = False
+            try:
+                age = time.time() - path.stat().st_mtime
+                if stale_seconds and age > stale_seconds:
+                    stale = True
+                elif age > 1.0:
+                    payload = read_json(path) or {}
+                    pid = payload.get("pid") if isinstance(payload, dict) else None
+                    if isinstance(pid, int) and not isinstance(pid, bool) and not _pid_alive(pid):
+                        stale = True
+            except OSError:
+                stale = False
+            if stale:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                continue
+            if time.monotonic() >= deadline:
+                raise CivilizationError(
+                    f"timed out waiting for collective memory lock: {path}",
+                    code="memory_locked",
+                ) from None
+            time.sleep(poll_interval)
+            continue
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(
+                    json.dumps(
+                        {"pid": os.getpid(), "token": token, "acquired_at": now()},
+                        indent=2,
+                    )
+                    + "\n"
+                )
+            yield path
+        finally:
+            try:
+                current = read_json(path)
+                if not isinstance(current, dict) or current.get("token") == token:
+                    path.unlink()
+            except OSError:
+                pass
+        return
+
+
 def sync_global_graph(repo_name: str, workspace=None, logger=None) -> bool:
     """Mirror the target's graph into graphify's global graph."""
     workspace = resolve_workspace(workspace)
@@ -316,6 +407,32 @@ def sync_global_graph(repo_name: str, workspace=None, logger=None) -> bool:
 
 
 def sync_target(
+    repo_name: str,
+    data: dict | None = None,
+    workspace=None,
+    memory_dir=None,
+    logger: Logger | None = None,
+) -> dict:
+    """Update one target's record from workspace artifacts, locking when it owns the write."""
+    if data is None:
+        with memory_lock(memory_dir):
+            return _sync_target_impl(
+                repo_name,
+                data=None,
+                workspace=workspace,
+                memory_dir=memory_dir,
+                logger=logger,
+            )
+    return _sync_target_impl(
+        repo_name,
+        data=data,
+        workspace=workspace,
+        memory_dir=memory_dir,
+        logger=logger,
+    )
+
+
+def _sync_target_impl(
     repo_name: str,
     data: dict | None = None,
     workspace=None,
@@ -448,10 +565,22 @@ def sync_target(
 
     if own:
         save(data, memory_dir)
+    _record_ledger_event(
+        "memory.sync",
+        [repo_name],
+        {"repo_name": repo_name, "status": entry.get("status")},
+        logger=logger,
+    )
     return entry
 
 
 def sync_all(workspace=None, memory_dir=None, logger=None) -> list[str]:
+    """Sync every target found in memory or workspace under the memory lock."""
+    with memory_lock(memory_dir):
+        return _sync_all_impl(workspace=workspace, memory_dir=memory_dir, logger=logger)
+
+
+def _sync_all_impl(workspace=None, memory_dir=None, logger=None) -> list[str]:
     """Sync every target found in memory or workspace and return the synced names."""
     workspace = resolve_workspace(workspace)
     data = load(memory_dir)
@@ -480,6 +609,26 @@ def sync_all(workspace=None, memory_dir=None, logger=None) -> list[str]:
 
 
 def add_lesson(
+    repo_name: str,
+    text: str,
+    category: str | None = None,
+    tags: list[str] | None = None,
+    language: str | None = None,
+    memory_dir=None,
+) -> dict:
+    """Record a lesson in the target record, event log, and LESSONS.md under lock."""
+    with memory_lock(memory_dir):
+        return _add_lesson_impl(
+            repo_name,
+            text,
+            category=category,
+            tags=tags,
+            language=language,
+            memory_dir=memory_dir,
+        )
+
+
+def _add_lesson_impl(
     repo_name: str,
     text: str,
     category: str | None = None,
@@ -538,6 +687,11 @@ def add_lesson(
             handle.write(line)
     else:
         lessons_path.write_text("# Collective Lessons\n\n" + line, encoding="utf-8", newline="\n")
+    _record_ledger_event(
+        "memory.lesson_added",
+        [repo_name],
+        {"repo_name": repo_name, "category": lesson["category"], "lesson_count": len(entry["lessons"])},
+    )
     return entry
 
 

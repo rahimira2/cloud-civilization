@@ -37,8 +37,8 @@ jobs:
 
       - name: Install test dependencies only
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install pytest ruff
+          python -m pip install "pip==26.3.1"
+          python -m pip install "pytest==9.2.0" "ruff==0.17.8"
 
       - name: Lint
         run: ruff check .
@@ -87,7 +87,8 @@ jobs:
 
       - name: Install build tooling
         run: |
-          python -m pip install --upgrade pip build twine
+          python -m pip install "pip==26.3.1"
+          python -m pip install "build==1.6.1" "twine==7.0.0"
 
       - name: Build sdist and wheel
         run: python -m build
@@ -107,7 +108,7 @@ jobs:
       - name: Install wheel in clean virtualenv and smoke-test
         run: |
           python -m venv "$RUNNER_TEMP/venv-wheel"
-          "$RUNNER_TEMP/venv-wheel/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/venv-wheel/bin/python" -m pip install "pip==26.3.1"
           "$RUNNER_TEMP/venv-wheel/bin/python" -m pip install dist/*.whl
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/venv-wheel/bin/python" - <<'PY'
@@ -130,7 +131,7 @@ jobs:
       - name: Install sdist in clean virtualenv and smoke-test
         run: |
           python -m venv "$RUNNER_TEMP/venv-sdist"
-          "$RUNNER_TEMP/venv-sdist/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/venv-sdist/bin/python" -m pip install "pip==26.3.1"
           "$RUNNER_TEMP/venv-sdist/bin/python" -m pip install dist/*.tar.gz
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/venv-sdist/bin/python" - <<'PY'

@@ -10,9 +10,11 @@ from pathlib import Path
 from typing import Any
 
 from .common import (
+    MAX_JSON_BYTES,
     ROOT,
     CivilizationError,
     check_json_nesting_depth,
+    load_json_bounded,
     relpath,
     write_json,
 )
@@ -60,6 +62,85 @@ class WorkOrderError(CivilizationError):
         super().__init__("Invalid Work Order: " + "; ".join(errors))
 
 
+class TemplatePathError(CivilizationError):
+    """Raised when a ``files[].from`` template path is unsafe or cannot be resolved."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.code = "template_path"
+
+
+def resolve_template_source(
+    order_dir,
+    ref,
+    *,
+    allow_external: bool = False,
+) -> Path:
+    """Resolve a ``files[].from`` template path to a real file inside *order_dir*.
+
+    By default the path must be a relative path whose ``resolve()`` result stays inside
+    *order_dir* (so ``..``, absolute paths, drive/UNC paths, and symlink escapes are all
+    rejected). This closes the SEC-01 template-containement gap. When *allow_external* is
+    true (an explicit operator opt-in for trusted legacy workflows), absolute paths and
+    relative escapes are permitted and resolved against *order_dir* for relative values.
+
+    Raises :class:`TemplatePathError` on containment or formatting violations. Existence is
+    intentionally *not* checked here so callers can distinguish "escapes" from "not found".
+    """
+    if not isinstance(ref, str) or not ref.strip() or "\x00" in ref:
+        raise TemplatePathError("must be a non-empty path without NUL bytes")
+    if not allow_external:
+        if ABS_PATH_RE.match(ref) or Path(ref).is_absolute():
+            raise TemplatePathError(
+                "must be a relative path inside the Work Order directory "
+                "(absolute paths are not allowed)"
+            )
+        parts = [part for part in re.split(r"[\\/]+", ref) if part]
+        if not parts:
+            raise TemplatePathError("must be a non-empty file path")
+        if any(part == ".." for part in parts):
+            raise TemplatePathError("must not contain '..' path segments")
+
+    base = Path(order_dir).expanduser().resolve()
+    raw = Path(ref)
+    candidate = (raw if raw.is_absolute() else base / raw).resolve()
+    if not allow_external and (candidate == base or base not in candidate.parents):
+        raise TemplatePathError("escapes the Work Order directory")
+    return candidate
+
+
+def _template_ref_violation(ref, allow_external: bool) -> str | None:
+    """Return a structural violation message for *ref* or None when benign."""
+    try:
+        resolve_template_source(Path("."), ref, allow_external=allow_external)
+    except TemplatePathError as exc:
+        return str(exc)
+    return None
+
+
+def read_template_source(source_path: Path, max_size_bytes: int) -> bytes:
+    """Read a template file bounded to *max_size_bytes* + a small NUL-scan head."""
+    try:
+        size = source_path.stat().st_size
+    except OSError as exc:
+        raise TemplatePathError(f"cannot stat template: {source_path}") from exc
+    if size > max_size_bytes:
+        raise TemplatePathError(
+            f"template exceeds max_file_size_kb ({size} bytes > {max_size_bytes} bytes)"
+        )
+    try:
+        with source_path.open("rb") as handle:
+            data = handle.read(max_size_bytes + 1)
+    except OSError as exc:
+        raise TemplatePathError(f"cannot read template: {exc}") from exc
+    if len(data) > max_size_bytes:
+        raise TemplatePathError(
+            f"template exceeds max_file_size_kb "
+            f"({len(data)} bytes > {max_size_bytes} bytes)"
+        )
+    return data
+
+
 def is_safe_relpath(rel_path) -> bool:
     """Return True if *rel_path* is a relative path that cannot escape a repository."""
     if not isinstance(rel_path, str) or not rel_path.strip():
@@ -102,21 +183,34 @@ def safe_target(repo_dir, rel_path) -> Path:
 def check_template_limits(source_path: Path, prefix: str, max_size_bytes: int, errors: list[str]) -> None:
     """Validate a ``from`` template source against binary and size limits."""
     try:
-        data = source_path.read_bytes()
+        size = source_path.stat().st_size
+        with source_path.open("rb") as handle:
+            head = handle.read(8192)
     except OSError as exc:
         errors.append(f"{prefix}.from cannot be read: {exc}")
         return
-    if b"\x00" in data[:8192]:
+    if b"\x00" in head:
         errors.append(f"{prefix}.from is binary (contains NUL bytes): {source_path.name}")
-    if len(data) > max_size_bytes:
+    if size > max_size_bytes:
         errors.append(
             f"{prefix}.from exceeds max_file_size_kb "
-            f"({len(data)} bytes > {max_size_bytes} bytes)"
+            f"({size} bytes > {max_size_bytes} bytes)"
         )
 
 
-def validate_work_order(order, order_dir=None) -> list[str]:
-    """Return a list of validation error messages (empty when valid)."""
+def validate_work_order(
+    order,
+    order_dir=None,
+    allow_external_templates: bool = False,
+) -> list[str]:
+    """Return a list of validation error messages (empty when valid).
+
+    *order_dir* must be supplied to check that ``files[].from`` templates exist and stay
+    inside the Work Order directory. ``files[].from`` must resolve relative to *order_dir*
+    unless *allow_external_templates* is explicitly enabled (operator opt-in for trusted
+    legacy workflows, recorded in reports); absolute paths, ``..``, and symlink escapes are
+    rejected by default.
+    """
     if not isinstance(order, dict):
         return ["Work Order must be a JSON object"]
 
@@ -196,16 +290,26 @@ def validate_work_order(order, order_dir=None) -> list[str]:
                     )
         elif has_from:
             source = entry.get("from")
-            if not isinstance(source, str) or not source.strip():
+            if not isinstance(source, str) or not source.strip() or "\x00" in source:
                 errors.append(f"{prefix}.from must be a non-empty path")
-            elif order_dir is not None:
-                source_path = Path(source)
-                if not source_path.is_absolute():
-                    source_path = Path(order_dir) / source_path
-                if not source_path.is_file():
-                    errors.append(f"{prefix}.from not found: {source}")
+            elif order_dir is None:
+                violation = _template_ref_violation(source, allow_external_templates)
+                if violation:
+                    errors.append(f"{prefix}.from {violation}: {source}")
+            else:
+                try:
+                    source_path = resolve_template_source(
+                        order_dir, source, allow_external=allow_external_templates
+                    )
+                except TemplatePathError as exc:
+                    errors.append(f"{prefix}.from {exc}: {source}")
                 else:
-                    check_template_limits(source_path, prefix, max_size_bytes, errors)
+                    if not source_path.exists():
+                        errors.append(f"{prefix}.from not found: {source}")
+                    elif not source_path.is_file():
+                        errors.append(f"{prefix}.from is not a regular file: {source}")
+                    else:
+                        check_template_limits(source_path, prefix, max_size_bytes, errors)
 
     delete = order.get("delete", [])
     if not isinstance(delete, list):
@@ -268,18 +372,28 @@ def _load_workorder_json(text: str) -> Any:
     return json.loads(text)
 
 
-def load_work_order(path, check_sources: bool = True) -> dict:
-    """Load and validate a Work Order JSON file."""
+def load_work_order(
+    path,
+    check_sources: bool = True,
+    allow_external_templates: bool = False,
+) -> dict:
+    """Load and validate a Work Order JSON file.
+
+    ``files[].from`` templates must resolve inside the Work Order directory unless
+    *allow_external_templates* is explicitly enabled (opt-in for trusted legacy workflows).
+    """
     path = Path(path)
     try:
-        order = _load_workorder_json(path.read_text(encoding="utf-8-sig"))
+        order = load_json_bounded(path)
     except FileNotFoundError as exc:
         raise WorkOrderError([f"Work Order not found: {path}"]) from exc
     except (ValueError, OSError, RecursionError) as exc:
         raise WorkOrderError([f"Invalid Work Order JSON: {exc}"]) from exc
 
     order_dir = path.resolve().parent if check_sources else None
-    errors = validate_work_order(order, order_dir=order_dir)
+    errors = validate_work_order(
+        order, order_dir=order_dir, allow_external_templates=allow_external_templates
+    )
     if errors:
         raise WorkOrderError(errors)
     return order
@@ -351,7 +465,12 @@ def workorder_schema() -> dict:
                         "from": {
                             "type": "string",
                             "minLength": 1,
-                            "description": "Template path resolved relative to the Work Order directory.",
+                            "description": (
+                                "Template path resolved relative to the Work Order directory. "
+                                "Absolute paths, '..' segments, and symlink escapes are rejected "
+                                "unless the operator explicitly opts in with "
+                                "--allow-external-templates."
+                            ),
                         },
                     },
                     "oneOf": [{"required": ["content"]}, {"required": ["from"]}],
@@ -427,7 +546,7 @@ def workorder_schema() -> dict:
 def _read_order_object(path) -> dict:
     path = Path(path)
     try:
-        data = _load_workorder_json(path.read_text(encoding="utf-8-sig"))
+        data = load_json_bounded(path)
     except FileNotFoundError as exc:
         raise WorkOrderError([f"Work Order not found: {path}"]) from exc
     except (ValueError, OSError, RecursionError) as exc:
@@ -550,7 +669,11 @@ def diff_work_orders(path_a, path_b) -> dict:
     }
 
 
-def lint_work_order(path: str, check_sources: bool = True) -> dict:
+def lint_work_order(
+    path: str,
+    check_sources: bool = True,
+    allow_external_templates: bool = False,
+) -> dict:
     """Lint a Work Order without raising, returning a structured report.
 
     Unlike :func:`load_work_order`, this never clones, runs commands, or mutates
@@ -577,6 +700,11 @@ def lint_work_order(path: str, check_sources: bool = True) -> dict:
         report["message"] = "read error"
         return report
 
+    if len(data) > MAX_JSON_BYTES:
+        report["errors"].append("invalid JSON: file exceeds maximum readable size")
+        report["message"] = "invalid json"
+        return report
+
     if data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
 
@@ -587,14 +715,16 @@ def lint_work_order(path: str, check_sources: bool = True) -> dict:
         report["message"] = "invalid json"
         return report
 
-    report["schema"] = "cloud-civilization/workorder/v1"
+    report["schema"] = WORKORDER_SCHEMA_ID
     if not isinstance(order, dict):
         report["errors"].append("Work Order must be a JSON object")
         report["message"] = "not an object"
         return report
 
     order_dir = path.resolve().parent if check_sources else None
-    errors = validate_work_order(order, order_dir=order_dir)
+    errors = validate_work_order(
+        order, order_dir=order_dir, allow_external_templates=allow_external_templates
+    )
 
     # Warnings (non-blocking): recommended but not required fields.
     for recommended in ("target_repo", "pr_title"):
@@ -613,22 +743,22 @@ def lint_work_order(path: str, check_sources: bool = True) -> dict:
     return report
 
 
-def workorder_digest(path) -> str:
+def workorder_digest(path, allow_external_templates: bool = False) -> str:
     """Return a deterministic SHA-256 digest of a Work Order and its templates.
 
     The digest covers canonical JSON (so formatting-only edits do not matter),
     every field, and the bytes of each ``"from"`` template file. Reviewer
     reports and Publisher approval checks use it to detect Work Order changes
-    made after review.
+    made after review. Templates escaping the Work Order directory are rejected
+    (recorded as ``<unsafe>``) unless *allow_external_templates* is explicitly
+    enabled by policy.
     """
     path = Path(path)
     try:
-        raw = path.read_bytes()
-    except OSError as exc:
+        order = load_json_bounded(path)
+    except FileNotFoundError as exc:
         raise WorkOrderError([f"cannot read Work Order for digest: {exc}"]) from exc
-    try:
-        order = _load_workorder_json(raw.decode("utf-8-sig"))
-    except (ValueError, RecursionError) as exc:
+    except (ValueError, OSError, RecursionError) as exc:
         raise WorkOrderError([f"cannot parse Work Order for digest: {exc}"]) from exc
     if not isinstance(order, dict):
         raise WorkOrderError(["Work Order must be a JSON object"])
@@ -647,9 +777,13 @@ def workorder_digest(path) -> str:
         ref = entry.get("from")
         if not isinstance(ref, str):
             continue
-        source = Path(ref)
-        if not source.is_absolute():
-            source = base_dir / source
+        try:
+            source = resolve_template_source(
+                base_dir, ref, allow_external=allow_external_templates
+            )
+        except TemplatePathError:
+            digest.update(b"\nfrom\0" + ref.encode("utf-8") + b"\0<unsafe>")
+            continue
         digest.update(b"\nfrom\0" + ref.encode("utf-8") + b"\0")
         try:
             digest.update(hashlib.sha256(source.read_bytes()).hexdigest().encode("ascii"))

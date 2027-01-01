@@ -10,6 +10,7 @@ from pathlib import Path
 from . import (
     __version__,
     architect,
+    attestations,
     builder,
     cleanup,
     completion,
@@ -17,9 +18,13 @@ from . import (
     demo,
     doctor,
     drafter,
+    governance,
+    identity,
+    ledger,
     loop,
     memory,
     orchestrator,
+    plugins,
     pqc,
     pqc_backend,
     pqc_ops,
@@ -27,7 +32,9 @@ from . import (
     publisher,
     report,
     reviewer,
+    sandbox,
     scout,
+    signing,
     status,
 )
 from . import focus as focus_module
@@ -92,6 +99,138 @@ def _add_common_flags(parser: argparse.ArgumentParser, suppress: bool = False) -
         help=(
             "Allow the pure-Python reference PQC backend even when config policy disables it "
             "(override for one invocation)"
+        ),
+    )
+    parser.add_argument(
+        "--pqc-profile",
+        choices=pqc_policy.POLICY_PROFILES,
+        default=argparse.SUPPRESS if suppress else None,
+        help="PQC policy profile: default or strict (config: pqc.profile)",
+    )
+    parser.add_argument(
+        "--require-signed-workorders",
+        action="store_true",
+        default=argparse.SUPPRESS if suppress else False,
+        help="Require signed Work Orders (config: pqc.require_signed_workorders)",
+    )
+    parser.add_argument(
+        "--require-verified-signatures",
+        action="store_true",
+        default=argparse.SUPPRESS if suppress else False,
+        help=(
+            "Require cryptographically verified Work Order signatures; unverified signatures "
+            "fail closed (config: pqc.require_verified_signatures)"
+        ),
+    )
+    parser.add_argument(
+        "--allow-unverified-signatures",
+        action="store_true",
+        default=argparse.SUPPRESS if suppress else False,
+        help=(
+            "Explicitly acknowledge unverified Work Order signatures in governed/strict "
+            "policy (recorded in reports)"
+        ),
+    )
+    parser.add_argument(
+        "--security-policy",
+        choices=sandbox.EXECUTION_POLICIES,
+        default=argparse.SUPPRESS if suppress else None,
+        help=(
+            "Execution isolation policy: default, require-sandbox, or strict "
+            "(config: security.execution_policy)"
+        ),
+    )
+    parser.add_argument(
+        "--require-sandbox",
+        action="store_true",
+        default=argparse.SUPPRESS if suppress else False,
+        help="Alias for --security-policy require-sandbox",
+    )
+    parser.add_argument(
+        "--allow-external-templates",
+        action="store_true",
+        default=argparse.SUPPRESS if suppress else False,
+        help=(
+            "Allow Work Order files[].from templates outside the Work Order directory "
+            "(explicit opt-in, recorded in reports)"
+        ),
+    )
+    parser.add_argument(
+        "--enable-plugins",
+        action="store_true",
+        default=argparse.SUPPRESS if suppress else False,
+        help=(
+            "Enable third-party reviewer/scanner plugins (disabled by default; requires "
+            "--plugin-allowlist or config security.plugin_allowlist)"
+        ),
+    )
+    parser.add_argument(
+        "--plugin-allowlist",
+        action="append",
+        metavar="DIST[==VERSION]",
+        default=argparse.SUPPRESS if suppress else None,
+        help=(
+            "Allowlist a plugin distribution (optionally version-pinned as name==version); "
+            "repeatable"
+        ),
+    )
+    parser.add_argument(
+        "--acknowledge-legacy-host",
+        action="store_true",
+        default=argparse.SUPPRESS if suppress else False,
+        help=(
+            "Explicitly acknowledge running repository commands on the host without isolation "
+            "under require-sandbox policy (recorded in reports)"
+        ),
+    )
+    parser.add_argument(
+        "--actor",
+        default=argparse.SUPPRESS if suppress else None,
+        metavar="ACTOR",
+        help="Registered actor id used for signed reviews, approvals, or identity administration",
+    )
+    parser.add_argument(
+        "--signing-key",
+        default=argparse.SUPPRESS if suppress else None,
+        metavar="PATH",
+        help=(
+            "Secret key JSON for signing attestations, ledger events, or checkpoints "
+            "(passphrase via CLOUD_CIVILIZATION_KEY_PASSPHRASE)"
+        ),
+    )
+    parser.add_argument(
+        "--governance-mode",
+        choices=governance.GOVERNANCE_MODES,
+        default=argparse.SUPPRESS if suppress else None,
+        help="Governance mode override: legacy, governed, or governed-strict (config: governance.mode)",
+    )
+    parser.add_argument(
+        "--approval-policy-version",
+        default=argparse.SUPPRESS if suppress else None,
+        help="Approval policy version override (config: governance.approval_policy_version)",
+    )
+    parser.add_argument(
+        "--checkpoint-interval",
+        type=int,
+        default=argparse.SUPPRESS if suppress else None,
+        help="Signed ledger checkpoint interval override (config: governance.checkpoint_interval)",
+    )
+    parser.add_argument(
+        "--allow-reference-signatures",
+        action="store_true",
+        default=argparse.SUPPRESS if suppress else None,
+        help=(
+            "Allow non-production reference ML-DSA signatures for attestations/ledger "
+            "(forbidden in governed-strict; config: governance.allow_reference_signatures)"
+        ),
+    )
+    parser.add_argument(
+        "--approval-ttl-seconds",
+        type=int,
+        default=argparse.SUPPRESS if suppress else None,
+        help=(
+            "Default approval expiry in seconds (config: governance.approval_ttl_seconds; "
+            "0 disables the default and requires explicit expires_at/ttl)"
         ),
     )
 
@@ -904,6 +1043,205 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Path to a TOML config file (default: {config.CONFIG_FILENAME})",
     )
 
+    p = sub.add_parser(
+        "approve", help="Sign a human approval attestation for a reviewed branch (governed modes)"
+    )
+    _add_common_flags(p, suppress=True)
+    p.add_argument("repo_name", help="Workspace directory name of the target repository")
+    p.add_argument("--base", default="auto", help="Base branch the review was bound to (default: auto)")
+    p.add_argument(
+        "--workorder",
+        help="Work Order JSON bound by the review (default: workorders/<repo>/workorder.json)",
+    )
+    p.add_argument(
+        "--review-attestation",
+        help="Path to the signed review attestation JSON (default: discover matching attestation)",
+    )
+    p.add_argument("--note", help="Optional human note stored with the approval attestation")
+    p.add_argument(
+        "--ttl",
+        dest="ttl_seconds",
+        type=int,
+        help="Approval lifetime in seconds (override governance.approval_ttl_seconds)",
+    )
+    p.add_argument(
+        "--expires-at",
+        help="Explicit approval expiry (ISO-8601 timestamp with timezone offset)",
+    )
+    p.add_argument(
+        "--nonce",
+        help="Explicit one-time approval nonce (default: generated; must be unique)",
+    )
+
+    p = sub.add_parser(
+        "ledger", help="Verify, inspect, and checkpoint the append-only hash-chained audit ledger"
+    )
+    _add_common_flags(p, suppress=True)
+    ledger_sub = p.add_subparsers(dest="ledger_command", required=True)
+    lp = ledger_sub.add_parser("verify", help="Verify the ledger hash chain, signatures, and checkpoints")
+    _add_common_flags(lp, suppress=True)
+    lp.add_argument(
+        "--require-signatures", action="store_true", help="Fail if any ledger entry is unsigned"
+    )
+    lp.add_argument(
+        "--require-signed-checkpoint",
+        action="store_true",
+        help="Fail unless a signed checkpoint covers the current ledger head",
+    )
+    lp.add_argument(
+        "--anchor",
+        metavar="PATH",
+        help=(
+            "Verify a signed external anchor JSON file and confirm the local ledger matches it "
+            "(detects tamper, truncation, and history rewrites)"
+        ),
+    )
+    lp = ledger_sub.add_parser(
+        "anchor-export",
+        help="Export a signed external anchor over the latest (or chosen) signed checkpoint",
+    )
+    _add_common_flags(lp, suppress=True)
+    lp.add_argument("--output", required=True, help="File path to write the signed anchor JSON")
+    lp.add_argument(
+        "--seq",
+        type=int,
+        help="Anchor the signed checkpoint at this sequence instead of the latest",
+    )
+    lp = ledger_sub.add_parser(
+        "anchor-verify",
+        help="Independently verify a signed external anchor and its consistency with the local ledger",
+    )
+    _add_common_flags(lp, suppress=True)
+    lp.add_argument("anchor", help="Path to the anchor JSON file")
+    lp = ledger_sub.add_parser("anchor-show", help="Inspect an anchor document without trusting it")
+    _add_common_flags(lp, suppress=True)
+    lp.add_argument("anchor", help="Path to the anchor JSON file")
+    lp = ledger_sub.add_parser("head", help="Show ledger entry, head hash, and checkpoint counts")
+    _add_common_flags(lp, suppress=True)
+    lp = ledger_sub.add_parser("show", help="List ledger entries with optional filters")
+    _add_common_flags(lp, suppress=True)
+    lp.add_argument("--action", help="Filter by action name")
+    lp.add_argument("--entry-actor", dest="entry_actor", help="Filter by entry actor id")
+    lp.add_argument("--seq-from", type=int, help="First sequence number to include")
+    lp.add_argument("--seq-to", type=int, help="Last sequence number to include")
+    lp.add_argument("--limit", type=int, help="Maximum entries to return")
+    lp = ledger_sub.add_parser("checkpoint", help="Append a signed ledger checkpoint at the head")
+    _add_common_flags(lp, suppress=True)
+
+    p = sub.add_parser(
+        "governance",
+        help="Inspect and migrate governance configuration (legacy -> governed)",
+    )
+    _add_common_flags(p, suppress=True)
+    gov_sub = p.add_subparsers(dest="governance_command", required=True)
+    gp = gov_sub.add_parser(
+        "migrate",
+        help="Plan or apply a safe legacy -> governed migration (idempotent, non-destructive)",
+    )
+    _add_common_flags(gp, suppress=True)
+    gp.add_argument(
+        "--target-mode",
+        choices=("governed", "governed-strict"),
+        default="governed",
+        help="Target governance mode (default: governed)",
+    )
+    gp.add_argument(
+        "--apply",
+        action="store_true",
+        help="Apply the migration (default is a non-destructive dry run)",
+    )
+    gp.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Explicitly request a dry run (default behavior)",
+    )
+    gp.add_argument("--admin", help="Bootstrap the first human administrator actor id on apply")
+    gp.add_argument("--name", help="Display name for the bootstrap administrator")
+    gp.add_argument(
+        "--config",
+        dest="config_path",
+        help=f"Path to the TOML config file (default: {config.CONFIG_FILENAME})",
+    )
+
+    p = sub.add_parser(
+        "identity",
+        help="Manage local principals, agents, roles, permissions, trust anchors, and quotas",
+    )
+    _add_common_flags(p, suppress=True)
+    id_sub = p.add_subparsers(dest="identity_command", required=True)
+    ip = id_sub.add_parser("init", help="Initialize built-in roles/permissions and trust store")
+    _add_common_flags(ip, suppress=True)
+    ip.add_argument("--admin", help="Bootstrap the first human administrator actor id")
+    ip.add_argument("--name", help="Display name for the bootstrap administrator")
+    ip = id_sub.add_parser("create-principal", help="Create a human principal (pass --actor as caller)")
+    _add_common_flags(ip, suppress=True)
+    ip.add_argument("actor_id", help="New human principal actor id")
+    ip.add_argument("--name", help="Display name")
+    ip.add_argument("--role", action="append", default=[], help="Role to grant (repeatable)")
+    ip.add_argument("--scope", action="append", default=[], help="Scope tag (repeatable)")
+    ip = id_sub.add_parser("create-agent", help="Create an agent/service owned by a human principal")
+    _add_common_flags(ip, suppress=True)
+    ip.add_argument("actor_id", help="New agent actor id")
+    ip.add_argument("--owner", required=True, help="Owning human principal actor id")
+    ip.add_argument("--name", help="Display name")
+    ip.add_argument("--kind", choices=("agent", "service"), default="agent", help="Agent kind")
+    ip.add_argument("--role", action="append", default=[], help="Role to grant (repeatable)")
+    ip.add_argument("--scope", action="append", default=[], help="Scope tag (repeatable)")
+    ip = id_sub.add_parser("assign-role", help="Grant or remove a role on an actor")
+    _add_common_flags(ip, suppress=True)
+    ip.add_argument("actor_id", help="Target actor id")
+    ip.add_argument("role_id", help="Role id")
+    ip.add_argument("--remove", action="store_true", help="Remove the role instead of granting it")
+    ip = id_sub.add_parser("set-status", help="Change an actor lifecycle status")
+    _add_common_flags(ip, suppress=True)
+    ip.add_argument("actor_id", help="Target actor id")
+    ip.add_argument("status", choices=identity.IDENTITY_STATUSES, help="Lifecycle status")
+    ip = id_sub.add_parser("set-quotas", help="Replace an actor's quotas")
+    _add_common_flags(ip, suppress=True)
+    ip.add_argument("actor_id", help="Target actor id")
+    ip.add_argument("--max-actions-per-day", type=int)
+    ip.add_argument("--max-publishes-per-day", type=int)
+    ip.add_argument("--max-reviews-per-day", type=int)
+    ip.add_argument("--max-concurrent-runs", type=int)
+    ip.add_argument("--clear", action="store_true", help="Remove all quotas from the actor")
+    ip = id_sub.add_parser("add-key", help="Register public-key metadata on an actor")
+    _add_common_flags(ip, suppress=True)
+    ip.add_argument("actor_id", help="Target actor id")
+    ip.add_argument("public_key", help="Public key JSON file")
+    ip.add_argument("--key-id", help="Optional key identifier")
+    ip = id_sub.add_parser("trust-add", help="Add an active trust anchor in the separate trust store")
+    _add_common_flags(ip, suppress=True)
+    ip.add_argument("actor_id", help="Actor that owns the key")
+    ip.add_argument("public_key", help="Public key JSON file")
+    ip.add_argument("--key-id", help="Optional key identifier")
+    ip = id_sub.add_parser("trust-revoke", help="Revoke an active trust anchor by fingerprint")
+    _add_common_flags(ip, suppress=True)
+    ip.add_argument("fingerprint", help="Key fingerprint to revoke")
+    ip.add_argument("--target-actor", help="Only revoke anchors for this actor id")
+    ip.add_argument("--reason", help="Optional revocation reason")
+    ip = id_sub.add_parser("trust-list", help="List trust anchors (including revoked)")
+    _add_common_flags(ip, suppress=True)
+    ip = id_sub.add_parser("list", help="List registered actors")
+    _add_common_flags(ip, suppress=True)
+    ip.add_argument("--kind", choices=identity.ACTOR_KINDS, help="Filter by actor kind")
+    ip = id_sub.add_parser("show", help="Show one actor record")
+    _add_common_flags(ip, suppress=True)
+    ip.add_argument("actor_id", help="Actor id")
+    ip = id_sub.add_parser("validate", help="Validate built-ins, actors, trust anchors, and references")
+    _add_common_flags(ip, suppress=True)
+    ip = id_sub.add_parser("keygen", help="Generate an identity keypair (Ed25519 or ML-DSA)")
+    _add_common_flags(ip, suppress=True)
+    ip.add_argument("--out-dir", required=True, help="Directory for public/secret key files")
+    ip.add_argument(
+        "--scheme",
+        default="auto",
+        choices=("auto", "ed25519", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87"),
+        help="Key scheme (default: auto prefers Ed25519 when available)",
+    )
+    ip.add_argument("--name", default="identity", help="Key file base name")
+    ip.add_argument("--overwrite", action="store_true", help="Overwrite existing key files")
+    ip.add_argument("--encrypt", action="store_true", help="Encrypt the secret key file with a passphrase")
+
     return parser
 
 
@@ -1022,6 +1360,8 @@ def _cmd_build(args, logger: Logger) -> int:
         workorder_pubkey=getattr(args, "workorder_pubkey", None),
         workorder_ed25519_pubkey=getattr(args, "workorder_ed25519_pubkey", None),
         logger=logger,
+        actor_id=getattr(args, "actor", None),
+        signing_key=getattr(args, "signing_key", None),
     )
     if args.json:
         emit_json(report)
@@ -1042,6 +1382,8 @@ def _cmd_review(args, logger: Logger) -> int:
         workorder=getattr(args, "workorder", None),
         workspace=args.workspace,
         logger=logger,
+        actor_id=getattr(args, "actor", None),
+        signing_key=getattr(args, "signing_key", None),
     )
     if args.json:
         emit_json(report)
@@ -1065,6 +1407,8 @@ def _cmd_orchestrate(args, logger: Logger) -> int:
         lock_stale_seconds=getattr(args, "lock_stale_seconds", 6 * 60 * 60),
         workorder_pubkey=getattr(args, "workorder_pubkey", None),
         workorder_ed25519_pubkey=getattr(args, "workorder_ed25519_pubkey", None),
+        actor_id=getattr(args, "actor", None),
+        signing_key=getattr(args, "signing_key", None),
         workspace=args.workspace,
         logger=logger,
     )
@@ -1088,6 +1432,8 @@ def _cmd_resume(args, logger: Logger) -> int:
         lock_stale_seconds=args.lock_stale_seconds,
         workorder_pubkey=getattr(args, "workorder_pubkey", None),
         workorder_ed25519_pubkey=getattr(args, "workorder_ed25519_pubkey", None),
+        actor_id=getattr(args, "actor", None),
+        signing_key=getattr(args, "signing_key", None),
         workspace=args.workspace,
         logger=logger,
     )
@@ -1173,6 +1519,367 @@ def _cmd_publish(args, logger: Logger) -> int:
     if args.json:
         emit_json(report)
     return code
+
+
+def _cmd_approve(args, logger: Logger) -> int:
+    actor_id = getattr(args, "actor", None)
+    signing_key = getattr(args, "signing_key", None)
+    if not actor_id or not signing_key:
+        raise CivilizationError(
+            "approve requires --actor <human-principal> and --signing-key <secret-key> "
+            "in governed modes"
+        )
+    result = attestations.approve_repo(
+        args.repo_name,
+        actor_id=actor_id,
+        signing_key=signing_key,
+        base=args.base,
+        workorder=getattr(args, "workorder", None),
+        workspace=args.workspace,
+        state_dir=None,
+        review_attestation=getattr(args, "review_attestation", None),
+        note=getattr(args, "note", None),
+        ttl_seconds=getattr(args, "ttl_seconds", None),
+        expires_at=getattr(args, "expires_at", None),
+        nonce=getattr(args, "nonce", None),
+        logger=logger,
+    )
+    if args.json:
+        emit_json(result)
+    else:
+        logger.info(
+            f"Approved {result['repo_name']} at {result['head_commit'][:12]} "
+            f"(attestation {result['attestation']['attestation_id']}, "
+            f"expires {result.get('expires_at')})"
+        )
+    return 0
+
+
+def _cmd_ledger(args, logger: Logger) -> int:
+    command = args.ledger_command
+    audit = ledger.AuditLedger()
+    policy = governance.current_policy()
+    allow_reference = bool(policy["allow_reference_signatures"])
+    if command == "verify":
+        keys = identity.trusted_keys()
+        report = audit.verify(
+            keys,
+            allow_reference=allow_reference,
+            require_signatures=bool(getattr(args, "require_signatures", False)),
+            require_signed_checkpoints=bool(getattr(args, "require_signed_checkpoint", False)),
+            anchor=getattr(args, "anchor", None),
+        )
+        if args.json:
+            emit_json(report)
+        elif report["ok"]:
+            logger.info(
+                f"Ledger OK: entries={report['entries']} last_seq={report['last_seq']} "
+                f"checkpoints={report['checkpoints']} signed_entries={report['signed_entries']} "
+                f"signed_checkpoints={report['signed_checkpoints']}"
+            )
+        else:
+            logger.error(f"Ledger verification FAILED ({len(report['errors'])} error(s)):")
+            for error in report["errors"]:
+                logger.error(f"  - [{error.get('code')}] {error.get('message')}")
+        return 0 if report["ok"] else 1
+    if command == "head":
+        entries = audit.list_entries()
+        report = {
+            "status": "ok",
+            "entries": len(entries),
+            "last_seq": entries[-1].get("seq") if entries else 0,
+            "last_hash": entries[-1].get("entry_hash") if entries else None,
+            "checkpoints": len(audit.list_checkpoints()),
+        }
+        if report["checkpoints"]:
+            checkpoints = audit.list_checkpoints()
+            report["last_checkpoint_seq"] = checkpoints[-1].get("seq")
+        if args.json:
+            emit_json(report)
+        else:
+            logger.info(
+                f"Ledger head: entries={report['entries']} last_seq={report['last_seq']} "
+                f"checkpoints={report['checkpoints']}"
+            )
+        return 0
+    if command == "show":
+        entries = audit.list_entries(
+            action=getattr(args, "action", None),
+            actor_id=getattr(args, "entry_actor", None),
+            seq_from=getattr(args, "seq_from", None),
+            seq_to=getattr(args, "seq_to", None),
+            limit=getattr(args, "limit", None),
+        )
+        if args.json:
+            emit_json({"status": "ok", "count": len(entries), "entries": entries})
+        else:
+            for entry in entries:
+                logger.info(
+                    f"#{entry['seq']} {entry['timestamp']} {entry['actor_id']} "
+                    f"{entry['action']} {entry['entry_hash'][:12]}"
+                )
+            logger.info(f"{len(entries)} ledger entr{'y' if len(entries) == 1 else 'ies'}")
+        return 0
+    if command == "checkpoint":
+        signing_key = getattr(args, "signing_key", None)
+        if not signing_key:
+            raise CivilizationError("ledger checkpoint requires --signing-key <secret-key>")
+        actor_id = getattr(args, "actor", None) or "system:cli"
+        checkpoint = audit.append_checkpoint(
+            actor_id,
+            signing_key=signing_key,
+            allow_reference=allow_reference,
+        )
+        if args.json:
+            emit_json(checkpoint)
+        else:
+            logger.info(
+                f"Checkpoint recorded at seq {checkpoint['seq']} "
+                f"({checkpoint['entry_hash'][:12]})"
+            )
+        return 0
+    if command == "anchor-export":
+        signing_key = getattr(args, "signing_key", None)
+        if not signing_key:
+            raise CivilizationError("ledger anchor-export requires --signing-key <secret-key>")
+        actor_id = getattr(args, "actor", None) or "system:cli"
+        anchor = audit.export_anchor(
+            signing_key=signing_key,
+            actor_id=actor_id,
+            allow_reference=allow_reference,
+            output=args.output,
+            seq=getattr(args, "seq", None),
+        )
+        result = {
+            "status": "exported",
+            "output": str(args.output),
+            "anchored_seq": anchor["checkpoint"]["seq"],
+            "anchored_hash": anchor["checkpoint"]["entry_hash"],
+            "signer_actor_id": anchor.get("signer_actor_id"),
+            "anchor": anchor,
+        }
+        if args.json:
+            emit_json(result)
+        else:
+            logger.info(
+                f"Exported signed anchor at seq {result['anchored_seq']} "
+                f"({result['anchored_hash'][:12]}) -> {result['output']}"
+            )
+        return 0
+    if command == "anchor-verify":
+        keys = identity.trusted_keys()
+        report = audit.verify(
+            keys,
+            allow_reference=allow_reference,
+            anchor=args.anchor,
+        )
+        if args.json:
+            emit_json(report)
+        elif report["ok"]:
+            info = report.get("anchor") or {}
+            logger.info(
+                f"Anchor OK: seq={info.get('anchored_seq')} "
+                f"hash={str(info.get('anchored_hash'))[:12]} matches the local ledger"
+            )
+        else:
+            logger.error(f"Anchor verification FAILED ({len(report['errors'])} error(s)):")
+            for error in report["errors"]:
+                logger.error(f"  - [{error.get('code')}] {error.get('message')}")
+        return 0 if report["ok"] else 1
+    if command == "anchor-show":
+        anchor_path = Path(args.anchor).expanduser()
+        try:
+            raw = anchor_path.read_bytes()
+        except OSError as exc:
+            raise CivilizationError(f"cannot read anchor file {anchor_path}: {exc}") from exc
+        if len(raw) > ledger.MAX_ANCHOR_BYTES:
+            raise CivilizationError(
+                f"anchor file exceeds {ledger.MAX_ANCHOR_BYTES} bytes: {anchor_path}"
+            )
+        try:
+            document = json.loads(raw.decode("utf-8-sig"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise CivilizationError(f"anchor file is not valid JSON: {exc}") from exc
+        if not isinstance(document, dict):
+            raise CivilizationError("anchor document must be a JSON object")
+        checkpoint = document.get("checkpoint") if isinstance(document.get("checkpoint"), dict) else {}
+        result = {
+            "status": "ok",
+            "path": str(anchor_path),
+            "schema_version": document.get("schema_version"),
+            "signer_actor_id": document.get("signer_actor_id"),
+            "signed_at": document.get("signed_at"),
+            "anchored_seq": checkpoint.get("seq"),
+            "anchored_hash": checkpoint.get("entry_hash"),
+            "checkpoint_signer_actor_id": checkpoint.get("signer_actor_id"),
+            "has_checkpoint_signature": isinstance(checkpoint.get("signature"), dict),
+            "has_anchor_signature": isinstance(document.get("signature"), dict),
+            "verified": False,
+        }
+        if args.json:
+            emit_json(result)
+        else:
+            logger.info(
+                f"Anchor {anchor_path}: seq={result['anchored_seq']} "
+                f"hash={str(result['anchored_hash'])[:12]} signer={result['signer_actor_id']} "
+                f"(not verified; run 'ledger anchor-verify')"
+            )
+        return 0
+    logger.error("unknown ledger subcommand")
+    return 1
+
+
+def _cmd_governance(args, logger: Logger) -> int:
+    command = args.governance_command
+    if command == "migrate":
+        if getattr(args, "apply", False) and getattr(args, "dry_run", False):
+            raise CivilizationError("governance migrate: --apply and --dry-run are mutually exclusive")
+        result = governance.migrate_governance(
+            target_mode=args.target_mode,
+            apply=bool(getattr(args, "apply", False)),
+            config_path=getattr(args, "config_path", None),
+            admin_id=getattr(args, "admin", None),
+            admin_name=getattr(args, "name", None),
+        )
+        if args.json:
+            emit_json(result)
+        elif result.get("applied"):
+            logger.info(
+                f"Migration applied: governance {result['from_mode']} -> {result['target_mode']} "
+                f"(config: {result['config_path']})"
+            )
+            for step in result["steps"]:
+                logger.info(f"  [{step['status']}] {step['step']}: {step['detail']}")
+            for tip in result.get("next_steps", []):
+                logger.info(f"Next: {tip}")
+        else:
+            logger.info(
+                f"Dry run: governance {result['from_mode']} -> {result['target_mode']} "
+                f"(config: {result['config_path']})"
+            )
+            for step in result["steps"]:
+                logger.info(f"  [{step['status']}] {step['step']}: {step['detail']}")
+            for tip in result.get("next_steps", []):
+                logger.info(f"Next: {tip}")
+        return 0
+    logger.error("unknown governance subcommand")
+    return 1
+
+
+def _cmd_identity(args, logger: Logger) -> int:
+    command = args.identity_command
+    caller = getattr(args, "actor", None)
+    if command == "init":
+        result = identity.initialize(admin_id=getattr(args, "admin", None), admin_name=getattr(args, "name", None))
+    elif command == "create-principal":
+        result = identity.create_principal(
+            args.actor_id,
+            caller_id=caller,
+            display_name=getattr(args, "name", None),
+            roles=getattr(args, "role", None),
+            scopes=getattr(args, "scope", None),
+        )
+    elif command == "create-agent":
+        result = identity.create_agent(
+            args.actor_id,
+            owner=args.owner,
+            caller_id=caller or "",
+            display_name=getattr(args, "name", None),
+            kind=getattr(args, "kind", "agent"),
+            roles=getattr(args, "role", None),
+            scopes=getattr(args, "scope", None),
+        )
+    elif command == "assign-role":
+        result = identity.assign_role(
+            caller or "",
+            args.actor_id,
+            args.role_id,
+            remove=bool(getattr(args, "remove", False)),
+        )
+    elif command == "set-status":
+        result = identity.set_status(caller or "", args.actor_id, args.status)
+    elif command == "set-quotas":
+        quotas: dict[str, object] = {}
+        if not getattr(args, "clear", False):
+            for field, attr in (
+                ("max_actions_per_day", "max_actions_per_day"),
+                ("max_publishes_per_day", "max_publishes_per_day"),
+                ("max_reviews_per_day", "max_reviews_per_day"),
+                ("max_concurrent_runs", "max_concurrent_runs"),
+            ):
+                value = getattr(args, attr, None)
+                if value is not None:
+                    quotas[field] = value
+        result = identity.set_quotas(caller or "", args.actor_id, quotas)
+    elif command == "add-key":
+        result = identity.add_key_ref(
+            caller or "",
+            args.actor_id,
+            args.public_key,
+            key_id=getattr(args, "key_id", None),
+        )
+    elif command == "trust-add":
+        result = identity.add_trust_anchor(
+            caller or "",
+            args.actor_id,
+            args.public_key,
+            key_id=getattr(args, "key_id", None),
+        )
+    elif command == "trust-revoke":
+        result = identity.revoke_trust_anchor(
+            caller or "",
+            args.fingerprint,
+            actor_id=getattr(args, "target_actor", None),
+            reason=getattr(args, "reason", None),
+        )
+    elif command == "trust-list":
+        store = identity.load_trust_store()
+        result = {"status": "ok", "trust_store": store, "count": len(store.get("anchors", []))}
+    elif command == "list":
+        actors = identity.list_actors(kind=getattr(args, "kind", None))
+        result = {"status": "ok", "count": len(actors), "actors": actors}
+    elif command == "show":
+        result = {"status": "ok", "actor": identity.require_actor(args.actor_id)}
+    elif command == "validate":
+        result = identity.validate_registry()
+    elif command == "keygen":
+        result = signing.keygen(
+            Path(args.out_dir).expanduser().resolve(),
+            scheme=getattr(args, "scheme", "auto"),
+            name=getattr(args, "name", "identity"),
+            overwrite=bool(getattr(args, "overwrite", False)),
+            encrypt=bool(getattr(args, "encrypt", False)),
+        )
+    else:
+        logger.error("unknown identity subcommand")
+        return 1
+    if args.json:
+        emit_json(result)
+    elif command == "validate":
+        if result.get("ok"):
+            logger.info(
+                f"Identity registry OK: actors={result['actors']} "
+                f"trust_anchors={result['trust_anchors']}"
+            )
+        else:
+            logger.error("Identity registry validation failed:")
+            for error in result.get("errors", []):
+                logger.error(f"  - {error}")
+    elif command == "list":
+        for actor in result["actors"]:
+            logger.info(
+                f"{actor['id']} ({actor['kind']}, {actor['status']}) roles={','.join(actor.get('roles') or []) or '-'}"
+            )
+    elif command == "keygen":
+        logger.info(
+            f"Key generated: scheme={result['scheme']} fingerprint={result['fingerprint']} "
+            f"public={result['public_key_path']} secret={result['secret_key_path']}"
+        )
+    else:
+        logger.info(f"Identity {command}: ok")
+    if command == "validate" and not result.get("ok"):
+        return 1
+    return 0
 
 
 def _cmd_loop(args, logger: Logger) -> int:
@@ -1776,7 +2483,9 @@ def _cmd_workorder(args, logger: Logger) -> int:
         return 1
 
     result = workorder_module.lint_work_order(
-        args.workorder, check_sources=not getattr(args, "no_check_sources", False)
+        args.workorder,
+        check_sources=not getattr(args, "no_check_sources", False),
+        allow_external_templates=bool(getattr(args, "allow_external_templates", False)),
     )
     if args.json:
         emit_json({k: v for k, v in result.items() if k != "message"})
@@ -1894,6 +2603,10 @@ def main(argv: list[str] | None = None) -> int:
         "demo": "DEMO",
         "config": "CONFIG",
         "pqc": "PQC",
+        "identity": "IDENTITY",
+        "ledger": "LEDGER",
+        "approve": "APPROVAL",
+        "governance": "GOVERNANCE",
     }.get(args.command, "CIVILIZATION")
     run_id = new_run_id()
     logger = Logger(
@@ -1931,6 +2644,10 @@ def main(argv: list[str] | None = None) -> int:
         "demo": _cmd_demo,
         "config": _cmd_config,
         "pqc": _cmd_pqc,
+        "identity": _cmd_identity,
+        "ledger": _cmd_ledger,
+        "approve": _cmd_approve,
+        "governance": _cmd_governance,
     }
     try:
         if args.command in ("version", "init", "completion"):
@@ -1941,12 +2658,62 @@ def main(argv: list[str] | None = None) -> int:
             logger.log_format = args.log_format
             if args.log_format == "json" and not args.json and logger.stream is sys.stdout:
                 logger.stream = sys.stderr
+        effective_config = config_data.get("effective") or {}
         policy = pqc_policy.policy_from_config(
-            (config_data.get("effective") or {}).get("pqc"),
+            effective_config.get("pqc"),
             require_native=bool(getattr(args, "require_native", False)),
             allow_reference=bool(getattr(args, "allow_reference", False)),
+            profile=getattr(args, "pqc_profile", None),
+            require_signed_workorders=bool(getattr(args, "require_signed_workorders", False)),
+            require_verified_signatures=bool(
+                getattr(args, "require_verified_signatures", False)
+            ),
+            allow_unverified_signatures=bool(
+                getattr(args, "allow_unverified_signatures", False)
+            ),
         )
-        with pqc_policy.policy_scope(policy):
+        security_policy = sandbox.security_policy_from_config(
+            effective_config.get("security"),
+            execution_policy=getattr(args, "security_policy", None),
+            require_sandbox=True if getattr(args, "require_sandbox", False) else None,
+            allow_external_templates=(
+                True if getattr(args, "allow_external_templates", False) else None
+            ),
+            plugins_enabled=True if getattr(args, "enable_plugins", False) else None,
+            plugin_allowlist=getattr(args, "plugin_allowlist", None),
+            legacy_host_acknowledged=(
+                True if getattr(args, "acknowledge_legacy_host", False) else None
+            ),
+            allow_unverified_signatures=(
+                True if policy["allow_unverified_signatures"] else None
+            ),
+        )
+        env_plugin_policy = plugins.policy_from_env()
+        if env_plugin_policy["enabled"] and not security_policy["plugins_enabled"]:
+            security_policy["plugins_enabled"] = True
+        if not security_policy["plugin_allowlist"] and env_plugin_policy["allowlist"]:
+            security_policy["plugin_allowlist"] = list(env_plugin_policy["allowlist"])
+        plugin_policy = {
+            "enabled": security_policy["plugins_enabled"],
+            "allowlist": security_policy["plugin_allowlist"],
+        }
+        allow_reference_signatures = getattr(args, "allow_reference_signatures", None)
+        governance_policy = governance.policy_from_config(
+            effective_config.get("governance"),
+            mode=getattr(args, "governance_mode", None),
+            approval_policy_version=getattr(args, "approval_policy_version", None),
+            checkpoint_interval=getattr(args, "checkpoint_interval", None),
+            allow_reference_signatures=(
+                True if allow_reference_signatures else None
+            ),
+            approval_ttl_seconds=getattr(args, "approval_ttl_seconds", None),
+        )
+        with (
+            pqc_policy.policy_scope(policy),
+            sandbox.security_scope(security_policy),
+            plugins.policy_scope(plugin_policy),
+            governance.governance_scope(governance_policy),
+        ):
             return handlers[args.command](args, logger)
     except (CivilizationError, OSError, PQCryptoError) as exc:
         hint = suggest_next_action(exc)

@@ -43,7 +43,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMENT: ${{ github.event.comment.body }}
         run: |
-          python -m pip install cloud-civilization
+          python -m pip install "pip==26.3.1"
+          python -m pip install "cloud-civilization==0.9.0"
           subcommand=$(printf '%s' "$COMMENT" | awk '{print $2}')
           case "$subcommand" in
             status) output=$(python -m civilization status --json) ;;

@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
-from . import memory, plugins
+from . import attestations, contracts, governance, identity, ledger, memory, plugins, pqc_policy
 from .common import (
     ROOT,
     CivilizationError,
     Logger,
     hooks_disabled_args,
+    load_json_bounded,
     now,
     read_json,
     relpath,
@@ -22,7 +22,9 @@ from .common import (
 )
 from .sandbox import (
     DEFAULT_CONTAINER_IMAGE,
+    current_security_policy,
     resolve_container_engine,
+    resolve_execution_isolation,
     run_container_command,
     sanitize_env,
     validate_commands,
@@ -113,8 +115,8 @@ def parse_added_lines(diff_text: str) -> list[tuple[str, int, str]]:
 
 def _read_json_object(path: Path):
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        data = load_json_bounded(path, max_bytes=2 * 1024 * 1024, max_depth=32)
+    except (ValueError, OSError, UnicodeDecodeError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -180,6 +182,10 @@ def review(
     workorder: str | None = None,
     workspace=None,
     logger: Logger | None = None,
+    actor_id: str | None = None,
+    signing_key: str | Path | None = None,
+    scheme: str | None = None,
+    state_dir: str | Path | None = None,
 ) -> tuple[int, dict]:
     """Audit the current branch and write a review report; return (exit_code, report)."""
     workspace = resolve_workspace(workspace)
@@ -193,8 +199,22 @@ def review(
     if branch_result["exit_code"] != 0:
         raise ReviewerError(f"could not read current branch: {branch_result['stderr'].strip()}")
 
+    security_policy = current_security_policy()
+    commands = [command for command in (test_commands or []) if command]
+    if not commands:
+        detected = detect_test_command(repo_dir)
+        if detected:
+            commands = [detected]
+    effective_sandbox, effective_container, isolation = resolve_execution_isolation(
+        sandbox=sandbox,
+        container_sandbox=container_sandbox,
+        has_commands=bool(commands),
+        policy=security_policy,
+        logger=logger,
+    )
+
     resolved_engine = None
-    if container_sandbox:
+    if effective_container:
         resolved_engine = resolve_container_engine(container_engine)
     image = (container_image or DEFAULT_CONTAINER_IMAGE).strip()
 
@@ -215,13 +235,30 @@ def review(
         else ROOT / "workorders" / repo_name / "workorder.json"
     )
     workorder_sha256 = None
+    workorder_signature_status = "unsigned"
+    workorder_signature_summary = pqc_policy.signature_summary(None)
     if workorder_ref.exists():
         try:
-            workorder_sha256 = workorder_digest(workorder_ref)
+            workorder_sha256 = workorder_digest(
+                workorder_ref,
+                allow_external_templates=bool(security_policy["allow_external_templates"]),
+            )
         except WorkOrderError as exc:
             raise ReviewerError(
                 f"could not compute Work Order digest for approval binding: {exc}"
             ) from exc
+        try:
+            order_data = load_json_bounded(workorder_ref)
+        except (ValueError, OSError, RecursionError):
+            order_data = None
+        if isinstance(order_data, dict) and isinstance(order_data.get("signature"), dict):
+            workorder_signature_status = "unverified"
+            workorder_signature_summary = pqc_policy.signature_summary(
+                {
+                    "status": "unverified",
+                    "reason": "Reviewer does not hold trusted Work Order keys; Publisher verifies",
+                }
+            )
 
     diff_result = git(repo_dir, "diff", "--no-ext-diff", "--unified=0", f"{resolved_base}..HEAD")
     if diff_result["exit_code"] != 0:
@@ -243,6 +280,15 @@ def review(
     findings = []
     seen_findings: set[tuple] = set()
     plugin_rules = plugins.load_reviewer_rules(logger=logger)
+    plugin_metadata = plugins.plugin_load_report()
+    if plugin_rules:
+        logger.info(
+            "Plugin rules loaded: "
+            + ", ".join(
+                f"{item['distribution']}@{item.get('version') or '?'}"
+                for item in plugin_metadata.get("plugins", [])
+            )
+        )
 
     def add_finding(severity, category, file, line, message):
         key = (severity, category, file, line, message)
@@ -352,20 +398,19 @@ def review(
         add_finding("medium", "metadata", None, None, "No LICENSE file present")
 
     # 6) Run the verification/test commands
-    commands = [command for command in (test_commands or []) if command]
-    if not commands:
-        detected = detect_test_command(repo_dir)
-        if detected:
-            commands = [detected]
-
-    if sandbox and not container_sandbox:
+    if effective_container or effective_sandbox:
+        # SEC-05: allowlist applies in container mode too (defense in depth).
         validate_commands(commands, allowed=allowed_commands)
-    sandbox_home = (workspace / ".sandbox" / repo_name) if (sandbox or container_sandbox) else None
+    sandbox_home = (
+        (workspace / ".sandbox" / repo_name)
+        if (effective_sandbox or effective_container)
+        else None
+    )
     command_env = sanitize_env(isolate_home=sandbox_home)
 
     test_results: list[dict] = []
     for command in commands:
-        if container_sandbox:
+        if effective_container:
             result = run_container_command(
                 resolved_engine,
                 image,
@@ -440,6 +485,17 @@ def review(
     blocking = [finding for finding in findings if finding["severity"] in ("critical", "high")]
     verdict = "REQUEST_CHANGES" if blocking else "APPROVE"
 
+    untracked = [
+        line[3:].strip()
+        for line in git(repo_dir, "status", "--porcelain", "--untracked-files=all")["stdout"].splitlines()
+        if line.startswith("?? ")
+    ]
+    if untracked:
+        logger.warn(
+            f"Repository contains {len(untracked)} untracked file(s) not covered by review "
+            "(see report 'untracked_files')"
+        )
+
     report = {
         "target_repo": repo_name,
         "branch": branch,
@@ -447,28 +503,91 @@ def review(
         "head_commit": head_commit,
         "base_commit": base_commit,
         "workorder_sha256": workorder_sha256,
+        "workorder_signature_status": workorder_signature_status,
+        "workorder_signature_summary": workorder_signature_summary,
+        "pqc_policy": pqc_policy.policy_summary(),
         "reviewed_at": now(),
         "changed_files": [{"status": status, "path": path} for status, path in changed_files],
         "stats": {"files_changed": len(changed_files), "lines_added": total_added},
         "commit_subject": subject,
         "test_result": test_result,
         "test_results": test_results,
-        "sandbox": sandbox,
-        "container_sandbox": bool(container_sandbox),
-        "container_image": image if container_sandbox else None,
-        "container_engine": resolved_engine,
+        "sandbox": effective_sandbox,
+        "container_sandbox": effective_container,
+        "container_image": image if effective_container else None,
+        "container_engine": resolved_engine if effective_container else None,
+        "execution_policy": isolation["execution_policy"],
+        "isolation": isolation["isolation"],
+        "legacy_host_execution": isolation["legacy_host_execution"],
+        "legacy_host_acknowledged": isolation["legacy_host_acknowledged"],
+        "isolation_warnings": isolation["warnings"],
+        "security_policy": security_policy,
         "env_scrubbed": True,
         "full_scan_files": full_scan_files,
+        "untracked_files": untracked,
         "findings": findings,
         "blocking_count": len(blocking),
         "relevant_lessons": relevant_lessons,
         "pr_feedback": pr_feedback,
         "plugin_rules": [rule.id for rule in plugin_rules],
+        "plugins": plugin_metadata,
         "verdict": verdict,
     }
 
+    policy = governance.current_policy()
+    governed = governance.requires_attestations(policy)
+    if governed and (not actor_id or not signing_key):
+        raise ReviewerError(
+            "governance mode '{}' requires a registered reviewer actor and signing key "
+            "(--actor and --signing-key)".format(policy["mode"])
+        )
+    if bool(actor_id) != bool(signing_key):
+        raise ReviewerError("--actor and --signing-key must be provided together")
+
     out_path = workspace / f"{repo_name}-review-report.json"
     write_json(out_path, report)
+
+    review_attestation = None
+    if actor_id and signing_key:
+        review_attestation = attestations.create_review_attestation(
+            report,
+            actor_id=actor_id,
+            signing_key=signing_key,
+            scheme=scheme,
+            policy=policy,
+            state_dir=state_dir,
+        )
+        logger.info(
+            f"Review attestation recorded: {review_attestation['attestation_id']} "
+            f"(actor={actor_id}, policy={review_attestation['policy_version']})"
+        )
+
+    event_actor = actor_id or "system:reviewer"
+    event_kind = "system"
+    if actor_id:
+        try:
+            event_kind = identity.require_actor(actor_id, state_dir)["kind"]
+        except Exception:  # noqa: BLE001 - ledger event remains attributed conservatively
+            event_kind = "agent"
+    ledger.record_event(
+        "review.completed",
+        actor_id=event_actor,
+        actor_kind=event_kind,
+        subject_ids=[repo_name],
+        payload={
+            "repo_name": repo_name,
+            "branch": branch,
+            "head_commit": head_commit,
+            "base_commit": base_commit,
+            "workorder_sha256": workorder_sha256,
+            "verdict": verdict,
+            "blocking_count": len(blocking),
+            "report_sha256": contracts.record_digest(report),
+            "attestation_id": review_attestation.get("attestation_id") if review_attestation else None,
+            "governance_mode": policy["mode"],
+        },
+        logger=logger,
+    )
 
     if test_result.get("ran"):
         test_status = "PASS" if test_result.get("exit_code") == 0 else "FAIL"

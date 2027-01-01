@@ -23,6 +23,7 @@ def run_git(cwd, *args: str, check: bool = True):
 def isolated_memory_dir(tmp_path, monkeypatch):
     """Keep tests from touching the repository's real collective memory."""
     monkeypatch.setenv("CLOUD_CIVILIZATION_MEMORY_DIR", str(tmp_path / "memory"))
+    monkeypatch.setenv("CLOUD_CIVILIZATION_STATE_DIR", str(tmp_path / "civilization-state"))
     for name in (
         "CLOUD_CIVILIZATION_NOTIFY_WEBHOOK",
         "CLOUD_CIVILIZATION_TELEGRAM_BOT_TOKEN",
@@ -31,6 +32,11 @@ def isolated_memory_dir(tmp_path, monkeypatch):
         "CLOUD_CIVILIZATION_WORKORDER_PUBKEY",
         "CLOUD_CIVILIZATION_WORKORDER_ED25519_PUBKEY",
         "CLOUD_CIVILIZATION_KEY_PASSPHRASE",
+        "CLOUD_CIVILIZATION_HOME",
+        "CLOUD_CIVILIZATION_SECURITY_POLICY",
+        "CLOUD_CIVILIZATION_ACKNOWLEDGE_LEGACY_HOST",
+        "CLOUD_CIVILIZATION_ENABLE_PLUGINS",
+        "CLOUD_CIVILIZATION_PLUGIN_ALLOWLIST",
     ):
         monkeypatch.delenv(name, raising=False)
 

@@ -516,20 +516,25 @@ def test_plugins_valid_malformed_and_scanner(tmp_path, monkeypatch):
 
     stream = io.StringIO()
     warnings = Logger(prefix="PLUGIN", stream=stream)
-    loaded_reviewer = plugins.load_reviewer_rules(logger=warnings)
-    assert [rule.id for rule in loaded_reviewer] == ["no-forbidden-token"]
-    loaded_scanner = plugins.load_scanner_rules(logger=warnings)
-    assert [rule.rule for rule in loaded_scanner] == ["custom_toy_cipher"]
-    log_text = stream.getvalue()
-    assert "skipping invalid plugin rule" in log_text
-    assert "failed to load plugin" in log_text
-
-    # Scanner: plugin finding and path_pattern filtering.
     source = tmp_path / "src"
     source.mkdir()
     (source / "app.py").write_text("toy_cipher.encrypt(message)\n", encoding="utf-8")
     (source / "notes.txt").write_text("toy_cipher mentioned only in notes\n", encoding="utf-8")
-    scan = pqc.scan_path(source, logger=Logger(prefix="PQC", stream=io.StringIO()))
+    # Plugins are disabled by default; opt in with an explicit allowlist.
+    assert plugins.load_reviewer_rules(logger=warnings) == []
+    assert plugins.load_scanner_rules(logger=warnings) == []
+    with plugins.policy_scope(
+        {"enabled": True, "allowlist": ["good-reviewer", "broken-reviewer", "good-scanner"]}
+    ):
+        loaded_reviewer = plugins.load_reviewer_rules(logger=warnings)
+        assert [rule.id for rule in loaded_reviewer] == ["no-forbidden-token"]
+        loaded_scanner = plugins.load_scanner_rules(logger=warnings)
+        assert [rule.rule for rule in loaded_scanner] == ["custom_toy_cipher"]
+        # Scanner: plugin finding and path_pattern filtering.
+        scan = pqc.scan_path(source, logger=Logger(prefix="PQC", stream=io.StringIO()))
+    log_text = stream.getvalue()
+    assert "skipping invalid plugin rule" in log_text
+    assert "failed to load plugin" in log_text
     plugin_findings = [f for f in scan["findings"] if f["rule"] == "custom_toy_cipher"]
     assert len(plugin_findings) == 1
     assert plugin_findings[0]["file"] == "app.py"
@@ -569,12 +574,13 @@ def test_reviewer_plugin_rules_integration(tmp_path, make_repo, workspace, monke
     run_git(repo, "add", "-A")
     run_git(repo, "commit", "-m", "Add plugin fixture")
 
-    code, report = reviewer.review(
-        "plugin-review",
-        test_commands=[f'"{sys.executable}" -c "print(1)"'],
-        workspace=workspace,
-        logger=Logger(prefix="REVIEWER", stream=io.StringIO()),
-    )
+    with plugins.policy_scope({"enabled": True, "allowlist": ["rules"]}):
+        code, report = reviewer.review(
+            "plugin-review",
+            test_commands=[f'"{sys.executable}" -c "print(1)"'],
+            workspace=workspace,
+            logger=Logger(prefix="REVIEWER", stream=io.StringIO()),
+        )
     assert code == 2
     assert report["verdict"] == "REQUEST_CHANGES"
     assert report["plugin_rules"] == ["no-forbidden-token"]

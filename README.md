@@ -32,6 +32,7 @@ It also ships a dependency-free **post-quantum cryptography (PQC)** toolkit: a s
 - [Configuration and Environment](#configuration-and-environment)
 - [Work Orders](#work-orders)
 - [Post-Quantum Cryptography](#post-quantum-cryptography)
+- [Trust, Governance, and Audit](#trust-governance-and-audit)
 - [Workspace and Repository Layout](#workspace-and-repository-layout)
 - [Safety Model](#safety-model)
 - [Notifications and Container Sandbox](#notifications-and-container-sandbox)
@@ -275,9 +276,13 @@ Use `workorder lint --no-check-sources` to skip checking that `from` templates e
 # Sandboxed verification (allowlisted commands, isolated HOME/TMP, env scrubbing)
 python -m civilization build workorders/<short-name>/workorder.json --sandbox
 
-# Network-isolated container verification
+# Network-isolated container verification (hardened flags, allowlist enforced)
 python -m civilization build workorders/<short-name>/workorder.json \
   --container-sandbox --container-image python:3.12-slim
+
+# Fail closed unless the container sandbox is active (no host execution)
+python -m civilization build workorders/<short-name>/workorder.json \
+  --security-policy strict --container-sandbox
 
 # Optional signed-Work-Order trust anchors (fail closed if invalid)
 python -m civilization build workorders/<short-name>/workorder.json \
@@ -335,7 +340,7 @@ python -m civilization publish <short-name> --approved \
   --draft --label needs-triage --reviewer <login> --auto-rebase
 ```
 
-An existing open PR for the same head branch is updated unless `--no-update-existing` is passed; merged or closed PRs cause a refusal to avoid duplicates. Publishing requires `--approved`, a clean working tree, the expected branch, an `APPROVE` review bound to the current commit/base/Work Order, and every gate listed in [Safety Model](#safety-model). Trust anchors (`--workorder-pubkey` / `--workorder-ed25519-pubkey` or env vars) enforce signed Work Orders fail-closed.
+An existing open PR for the same head branch is updated unless `--no-update-existing` is passed; merged or closed PRs cause a refusal to avoid duplicates. Publishing requires approval — `--approved` in the default `legacy` mode, or a verified signed review + human approval attestation in `[governance] mode = "governed"`/`"governed-strict"` (see [Trust, Governance, and Audit](#trust-governance-and-audit)) — a clean working tree, the expected branch, an `APPROVE` review bound to the current commit/base/Work Order, and every gate listed in [Safety Model](#safety-model). Trust anchors (`--workorder-pubkey` / `--workorder-ed25519-pubkey` or env vars) enforce signed Work Orders fail-closed.
 
 ### Step 9 — Pull Request Feedback Loop
 
@@ -421,6 +426,7 @@ Memory lives in `memory/civilization-memory.json` and `memory/LESSONS.md` (overr
 | `review` | Audit a Builder branch with diff + full-file scans and test commands (`--base`, `--workorder`, `--test-command`, `--test-timeout`, sandbox/container flags) |
 | `orchestrate` | Run analyze → build → review and stop at the human gate (`--repo-name`, `--resume`, `--force-analyze`, lock and trust-anchor flags) |
 | `resume` / `retry` | Resume an interrupted or failed pipeline from its last good stage (aliases) |
+| `approve` | Sign a human approval attestation for a reviewed branch (governed modes; `--ttl`, `--expires-at`, `--nonce`) |
 | `publish` | Publish a reviewed branch as a PR after `--approved` and all gates (`--dry-run`, `--draft`, `--label`, `--reviewer`, `--auto-rebase`, `--no-update-existing`, trust anchors) |
 | `feedback` | Fetch PR comments/reviews for the next cycle (`--upstream`, `--pr-number`) |
 | `status` | Workspace-wide status and next action per target (`--json`, `--watch`, `--interval`, `--iterations`, `--dashboard`, `--prometheus`) |
@@ -431,6 +437,9 @@ Memory lives in `memory/civilization-memory.json` and `memory/LESSONS.md` (overr
 | `focus` | Show, set, or clear the persisted single-project focus (`--name`, `--clear`) |
 | `pqc` | Post-quantum toolkit: `scan`, `plan`, `draft`/`fix`, `bench`, `backend`, `selftest`, `keygen`, `keygen-ed25519`, `address`, `sign`, `verify`, `encrypt`, `decrypt`, `sign-workorder`, `rekey-workorder`, `verify-workorder` |
 | `memory` | Collective memory: `summary`, `show`, `search`, `add-lesson`, `sync`, `sync-all` |
+| `identity` | Identity, roles, quotas, and trust anchors: `init`, `create-principal`, `create-agent`, `assign-role`, `set-status`, `set-quotas`, `add-key`, `trust-add`, `trust-revoke`, `trust-list`, `list`, `show`, `validate`, `keygen` |
+| `ledger` | Append-only hash-chained audit ledger: `verify` (`--anchor`), `head`, `show`, `checkpoint`, `anchor-export`, `anchor-verify`, `anchor-show` |
+| `governance` | Governance administration: `migrate` (`--target-mode governed\|governed-strict`, `--dry-run`, `--apply`, `--admin`, `--config`) |
 | `doctor` | Toolchain, authentication, workspace, memory, Work Order, and quick PQC diagnostics (`--fix` for safe repairs) |
 | `completion` | Print or write (`--output`) a shell completion script (`bash`, `zsh`, `powershell`) |
 | `demo` | Safe offline end-to-end demo on a synthetic repository (real Builder + Reviewer + HTML report; never pushes) |
@@ -448,6 +457,13 @@ Memory lives in `memory/civilization-memory.json` and `memory/LESSONS.md` (overr
 | `--log-format text\|json` | Text or structured JSON log lines (env `CLOUD_CIVILIZATION_LOG_FORMAT`, config `log_format`) |
 | `--require-native` | Require an installed native PQC backend and fail closed (config `pqc.require_native_backend`) |
 | `--allow-reference` | Allow the pure-Python reference backend for one invocation even when policy disables it |
+| `--actor <id>` | Registered actor id for signed reviews/approvals, identity administration, and ledger checkpoints |
+| `--signing-key <path>` | Secret key JSON used to sign attestations, ledger events, or checkpoints |
+| `--governance-mode legacy\|governed\|governed-strict` | Override `[governance] mode` for one invocation |
+| `--approval-policy-version <ver>` | Override `governance.approval_policy_version` |
+| `--checkpoint-interval <n>` | Override `governance.checkpoint_interval` |
+| `--allow-reference-signatures` | Allow non-production reference ML-DSA for attestations/ledger (rejected in governed-strict) |
+| `--approval-ttl-seconds <n>` | Default approval expiry in seconds (override `governance.approval_ttl_seconds`; `0` requires explicit expiry) |
 
 ### Exit Codes and JSON Output
 
@@ -464,6 +480,7 @@ Memory lives in `memory/civilization-memory.json` and `memory/LESSONS.md` (overr
 | `workorder lint`, `doccheck` | `0` valid/pass; `1` invalid/violations |
 | `workorder new`, `workorder schema` | `0` success; `1` error (`workorder new` refuses to overwrite without `--force`) |
 | `workorder diff` | `0` Work Orders are equal; `1` they differ or an input is invalid |
+| `approve`, `identity`, `ledger`, `governance` | `0` success; `1` authorization/attestation/ledger/governance error (`ledger anchor-verify` and `ledger verify --anchor` also exit `1` on anchor mismatch/invalid anchor) |
 | `pqc` | Most subcommands: `0` success, `1` error. `scan`/`plan` also exit `1` when `--fail-on` triggers (outputs still written). `verify`/`verify-workorder`: `0` valid, `1` invalid/error. `selftest`: `0` all pass, `1` failure |
 
 With `--json`, successful results are printed to stdout. User-facing errors use:
@@ -512,25 +529,51 @@ container_sandbox = false
 # container_image = "python:3.12-slim"  # unset = Work Order default
 container_engine = "auto"     # "auto", "docker", or "podman"
 
+[security]
+execution_policy = "default"    # "default", "require-sandbox", or "strict"
+require_sandbox = false         # fail closed unless commands run in the container sandbox
+allow_external_templates = false  # opt-in for legacy files[].from outside the Work Order dir
+plugins_enabled = false         # opt-in for third-party reviewer/scanner entry points
+plugin_allowlist = []           # distribution names (optional "name==version") allowed to load
+legacy_host_acknowledged = false  # explicit ack for host execution under require-sandbox
+allow_unverified_signatures = false  # explicit ack for unverified signatures in governed flows
+
 [pqc]
+profile = "default"             # "default" or "strict" (strict = native + signed + verified)
 require_native_backend = false  # true: never fall back to reference backend
 allowed_backends = []           # subset of ["reference", "pqcrypto", "oqs"]; empty = all
 require_signed_workorders = false  # true: Builder/Publisher require a trusted Work Order key
+require_verified_signatures = false  # true: signed-but-unverified Work Orders fail closed
+allow_unverified_signatures = false  # explicit ack when verified signatures are required
 allow_reference_dem = true      # false: require aes-256-gcm envelopes
 allow_pq_ots = true             # false: disable the one-time reference-only scheme
+
+[governance]
+mode = "legacy"                  # "legacy", "governed", or "governed-strict"
+approval_policy_version = "cloud-civilization/approval-policy/v1"
+checkpoint_interval = 25         # signed ledger checkpoint interval (0 disables periodic)
+allow_reference_signatures = false  # non-production reference ML-DSA (forbidden in strict)
+approval_ttl_seconds = 86400     # default approval expiry (0 requires explicit expiry/ttl)
 ```
 
 - Unknown keys, wrong types, invalid values, and conflicting PQC policy fail loudly with a structured error and hint.
 - **Secrets are rejected in config files** (keys or values matching token/password/secret/private-key patterns). Use environment variables or key files. `config show` also masks secret-like values defensively.
-- The PQC defaults keep backward compatibility; for production enable `require_native_backend` (or a restrictive `allowed_backends`), `allow_reference_dem = false`, `require_signed_workorders = true`, and consider `allow_pq_ots = false`.
+- The PQC defaults keep backward compatibility; for production or governed/automation flows use `[pqc] profile = "strict"` (or `--pqc-profile strict`), or enable `require_native_backend` (or a restrictive `allowed_backends`), `allow_reference_dem = false`, `require_signed_workorders = true`, `require_verified_signatures = true`, and `allow_pq_ots = false`.
+- The `[security]` defaults also keep backward compatibility (legacy host execution with a recorded warning). Use `execution_policy = "require-sandbox"` or `"strict"`, keep plugins disabled, and leave `allow_external_templates` off unless you trust the Work Order author.
 
 ### Environment Variables
 
 | Variable | Used by | Purpose |
 | :--- | :--- | :--- |
+| `CLOUD_CIVILIZATION_HOME` | All commands | Explicit base directory (`workspace/`, `memory/`, etc.) for installed runs; overrides source-checkout/per-user detection and never falls back to the current working directory |
 | `CLOUD_CIVILIZATION_WORKSPACE` | All commands | Workspace directory (overridden by `--workspace`) |
 | `CLOUD_CIVILIZATION_MEMORY_DIR` | Memory commands | Collective memory ledger directory (default `memory/`) |
+| `CLOUD_CIVILIZATION_STATE_DIR` | Identity/ledger/attestations/governance | Trust state directory (default `<repo>/.civilization`) |
 | `CLOUD_CIVILIZATION_LOG_FORMAT` | All commands | `text` or `json` log line format |
+| `CLOUD_CIVILIZATION_SECURITY_POLICY` | Builder/Reviewer/Orchestrator | `default`, `require-sandbox`, or `strict` execution isolation policy (CLI flags win) |
+| `CLOUD_CIVILIZATION_ACKNOWLEDGE_LEGACY_HOST` | Builder/Reviewer/Orchestrator | `true` explicitly acknowledges host execution under `require-sandbox` (recorded in reports) |
+| `CLOUD_CIVILIZATION_ENABLE_PLUGINS` | Review/`pqc scan` | `true` opts in to third-party plugin entry points (still requires an allowlist) |
+| `CLOUD_CIVILIZATION_PLUGIN_ALLOWLIST` | Review/`pqc scan` | Comma-separated plugin distribution allowlist (optional `name==version` pins) |
 | `CLOUD_CIVILIZATION_CONTAINER_ENGINE` | Builder/Reviewer/Orchestrator | `auto`, `docker`, or `podman` when container sandbox is enabled |
 | `CLOUD_CIVILIZATION_NOTIFY_WEBHOOK` | Orchestrator/Publisher | JSON POST to this URL on terminal pipeline status and publication |
 | `CLOUD_CIVILIZATION_TELEGRAM_BOT_TOKEN` + `CLOUD_CIVILIZATION_TELEGRAM_CHAT_ID` | Orchestrator/Publisher | Short Telegram message on the same events |
@@ -572,7 +615,7 @@ A **Work Order** is the auditable contract between an author and the determinist
 | :--- | :--- |
 | `repo_name` | Required; plain directory name of the workspace target |
 | `branch`, `commit_message` | Required; branch name is validated, commit message must be non-empty (first line becomes fallback PR title) |
-| `files[]` | Each entry has `path` plus exactly one of inline `content` or `from` (template path resolved relative to the Work Order) |
+| `files[]` | Each entry has `path` plus exactly one of inline `content` or `from` (template path resolved relative to the Work Order directory and contained inside it by default) |
 | `delete[]` | Repository-relative paths removed with `git rm -r`; must not overlap written files |
 | `commands[]` | Verification commands; non-empty strings; default `[]` |
 | `target_repo`, `fork_name` | Upstream GitHub URL and optional fork repo name for publishing |
@@ -585,6 +628,7 @@ A **Work Order** is the auditable contract between an author and the determinist
 
 - At least one entry in `files` or `delete` is required; empty Work Orders are rejected. `workorder new` intentionally writes a non-buildable skeleton (empty `files`/`commands`) for a human or agent to complete.
 - Paths are validated before any mutation: relative only, no `.`/`..`, no NUL bytes, no duplicates/conflicts, must resolve inside the repository.
+- `files[].from` templates must resolve inside the Work Order directory by default (absolute/drive/UNC paths, `..`, and symlink escapes are rejected). Trusted legacy Work Orders can opt in with `--allow-external-templates` or `[security] allow_external_templates = true`; the opt-in emits a warning and is recorded as `allow_external_templates` / `external_templates` in reports.
 - JSON Schema (draft 2020-12) for editors and validation: [`schema/workorder.schema.json`](schema/workorder.schema.json), regenerated with `workorder schema --output schema/workorder.schema.json`. Structural and template checks still happen in `civilization.workorder.validate_work_order`.
 - Use [`tools/fix_workorder.py`](tools/fix_workorder.py) to inline `from` templates into a self-contained Work Order; use `workorder diff` to review changes between two Work Orders.
 - Full field reference, validation messages, execution semantics, and examples: [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md).
@@ -685,7 +729,7 @@ python -m pip install -e ".[crypto]"   # cryptography: AES-256-GCM, X25519/Ed255
 
 ### PQC Policy and Hardening
 
-`[pqc]` in `.civilization.toml` (see [Configuration](#configuration-and-environment)) controls fail-closed behavior. `--require-native` and `--allow-reference` override it for one invocation; library callers can use `pqc_policy.policy_scope({...})`. With no configuration the backward-compatible permissive defaults apply.
+`[pqc]` in `.civilization.toml` (see [Configuration](#configuration-and-environment)) controls fail-closed behavior. `--require-native`, `--allow-reference`, `--pqc-profile default|strict`, `--require-signed-workorders`, `--require-verified-signatures`, and `--allow-unverified-signatures` override it for one invocation; library callers can use `pqc_policy.policy_scope({...})`. With no configuration the backward-compatible permissive defaults apply; `profile = "strict"` requires a native backend, signed and verified Work Orders, `aes-256-gcm` envelopes, and no `pq-ots`. Reports include the effective `pqc_policy` summary and Work Order signature status (`unsigned`, `unverified`, or `verified`).
 
 Additional hardening in `pqc_ops`:
 
@@ -754,7 +798,7 @@ Patterns cover Python, Solidity, JavaScript/TypeScript, Go, Rust, and other text
 
 Each finding includes: `rule`, `scheme`, `category`, `severity`, `quantum_broken`, `detail`, `file` (repo-relative for directory scans), `line`, `code`, `message`, `recommendation`, and `migration_target`.
 
-Scan reports include: `status`, `scanned`, `scanned_at`, `files_scanned`, `finding_count`, `quantum_risk` (highest severity or `none`), `quantum_broken_count`, `findings`, `schemes_detected`, `categories_detected`, `manifest_packages`, and `summary` (`by_scheme`, `by_category`, `by_severity`).
+Scan reports include: `status`, `scanned`, `scanned_at`, `files_scanned`, `finding_count`, `quantum_risk` (highest severity or `none`), `quantum_broken_count`, `findings`, `schemes_detected`, `categories_detected`, `manifest_packages`, `summary` (`by_scheme`, `by_category`, `by_severity`), `pqc_policy` (effective policy summary), and `plugins` (plugin load report).
 
 > **Heuristic, not a cryptographic audit.** Rules can flag comments/docs and can miss custom, obfuscated, or compiled crypto; manifest matching is name-based inventory, not a version or vulnerability audit.
 
@@ -850,7 +894,8 @@ Both components sign the same digest; Ed25519 signs `context + b"\0" + digest`. 
 
 - Missing, tampered, wrong-key, or wrong-scheme signatures (including a hybrid downgrade) **fail closed before any mutation or push**.
 - Without a trust anchor, signed Work Orders are accepted but reported as `unverified` in Builder/Publisher reports; unsigned Work Orders behave as before.
-- Policy `[pqc] require_signed_workorders = true` makes a trust anchor mandatory in Builder/Publisher even without a flag.
+- Policy `[pqc] require_signed_workorders = true` makes a trust anchor mandatory in Builder/Publisher even without a flag. `require_verified_signatures = true` also rejects signed-but-unverified Work Orders unless `allow_unverified_signatures = true` / `--allow-unverified-signatures` is explicitly acknowledged, and `--pqc-profile strict` / `[pqc] profile = "strict"` enables all of these plus native-only backends and no reference DEM/`pq-ots`.
+- Reports record `pqc_policy`, `workorder_signature_status`, and `workorder_signature_summary`.
 - **Signing never bypasses Builder, Reviewer, or human approval gates.**
 
 ### Reference Toolkit
@@ -917,6 +962,43 @@ See [`docs/PQC.md`](docs/PQC.md) for production guidance and complete reference 
 
 ---
 
+## Trust, Governance, and Audit
+
+Phase 2 adds a local, file-backed trust layer under the state directory (`CLOUD_CIVILIZATION_STATE_DIR` or `<repo>/.civilization`): versioned contracts (`schema/*.schema.json`), atomic locked storage, an identity/role/quota registry with separate trust anchors, an append-only hash-chained audit ledger, and signed review/approval attestations. Phase 2.5 adds signed external checkpoint anchors, safe `governance migrate` from legacy to governed mode, and approval TTL/nonce replay protection.
+
+```bash
+# Identity + trust anchors
+python -m civilization identity init --admin alice
+python -m civilization identity create-principal bob --actor alice --role reviewer
+python -m civilization --actor alice identity keygen --out-dir keys/bob --name bob
+python -m civilization --actor alice identity trust-add bob keys/bob/public_key.json
+
+# Migrate legacy config to governed (dry run first; --apply to change)
+python -m civilization governance migrate --target-mode governed --dry-run
+python -m civilization governance migrate --target-mode governed --apply --admin alice
+
+# Governed flow (set [governance] mode = "governed" or pass --governance-mode governed)
+python -m civilization review target --actor bob --signing-key keys/bob/secret_key.json
+python -m civilization --actor alice approve target --signing-key keys/alice/secret_key.json
+python -m civilization publish target --dry-run
+python -m civilization ledger verify --require-signatures
+
+# External signed anchor (store the anchor file off-box)
+python -m civilization ledger checkpoint --signing-key keys/alice/secret_key.json
+python -m civilization ledger anchor-export --output /secure/anchors/target.json --signing-key keys/alice/secret_key.json
+python -m civilization ledger verify --anchor /secure/anchors/target.json
+```
+
+- `governed` requires a signed review attestation, a signed human approval attestation (bound to the report, commit, base, Work Order, actor, and policy version), a verified ledger, and separation of duties; `--approved` is ignored with a warning. `governed-strict` also rejects reference/non-production signatures and requires a signed checkpoint covering the approval.
+- Approvals carry a signed one-time `nonce` and `expires_at` (default `governance.approval_ttl_seconds = 86400`; override with `--ttl`/`--expires-at`). Expired approvals and approvals already consumed by a `publish.completed` ledger event are rejected; nonce reuse is rejected at creation. Historical approvals without these optional fields remain verifiable.
+- `legacy` (the default) preserves the historical `--approved` password-only flow with a deprecation warning; `governance migrate` performs a safe, idempotent, audited transition.
+- `ledger verify|head|show|checkpoint` verifies the hash chain, signatures, and checkpoints; `--require-signatures`, `--require-signed-checkpoint`, and `--anchor <file>` fail closed. `ledger anchor-export|anchor-verify|anchor-show` manage signed external anchors that detect truncation/rewriting of the local ledger.
+- The ledger is tamper-evident, not tamper-proof: local write access can rewrite the whole state directory, so store signed anchors off-box and verify against them. Anchoring is manual (no automatic publication) and there is no blockchain and no HSM/KMS integration.
+
+Full details, state layout, threat assumptions, and limits: [`docs/TRUST_AND_AUDIT.md`](docs/TRUST_AND_AUDIT.md).
+
+---
+
 ## Workspace and Repository Layout
 
 ### Workspace Artifacts
@@ -980,16 +1062,25 @@ All generated state lives under the workspace (default `<repo>/workspace/`, or `
 │   ├── pqc_policy.py          # [pqc] policy validation and fail-closed backend rules
 │   ├── pqc_backend.py         # backend selection (pqcrypto/oqs/reference), envelopes, self-test
 │   ├── pqc_ops.py             # key files, addresses, signatures, envelopes, signed Work Orders
-│   └── pqc.py                 # PQC scanner, planner, CBOM/SARIF, bench, scaffold generator
+│   ├── pqc.py                 # PQC scanner, planner, CBOM/SARIF, bench, scaffold generator
+│   ├── contracts.py           # versioned JSON contracts, canonical JSON, digests, migrations
+│   ├── storage.py             # atomic file storage, locks, path confinement, legacy migration
+│   ├── signing.py             # identity signing/verification over pqc_ops keys
+│   ├── ledger.py              # append-only hash-chained audit ledger + signed checkpoints/anchors
+│   ├── identity.py            # actors, roles, permissions, quotas, trust anchors
+│   ├── governance.py          # governance modes, policy/migration, decisions, proposals/votes
+│   └── attestations.py        # signed review/approval attestations + governed publish gate
 ├── agents/                    # Role identities + backward-compatible wrapper entry points
 ├── core/                      # Legacy loop/memory wrappers
 ├── workorders/                # Reproducible Work Orders from the reference repairs
 ├── memory/                    # Collective memory ledger snapshot + LESSONS.md
 ├── docs/
 │   ├── ARCHITECTURE.md        # Components, state machine, artifacts, safety model, exit codes
+│   ├── TRUST_AND_AUDIT.md     # Identity, roles, trust anchors, ledger, attestations, governance
 │   ├── PQC.md                 # PQC guide, commands, policy, formats, production guidance
 │   ├── WORK_ORDER.md          # Work Order schema, execution semantics, examples
 │   └── UPGRADE.md             # Version upgrade guide
+├── schema/                    # Versioned JSON Schemas for contracts (workorder + Phase 2 types)
 ├── tools/fix_workorder.py     # Inline `from` templates into a self-contained Work Order
 ├── tests/                     # pytest suite (unit, property/fuzz, bundle-size, rule-coverage, end-to-end)
 │   └── vectors/acvp_kat.json  # NIST FIPS 203/204 ACVP KAT subset for regression tests
@@ -1015,7 +1106,7 @@ Before any mutation, the Work Order is validated: relative paths only, no `.`/`.
 
 Builder and Reviewer commands **always** run with credential-like variables removed — even without `--sandbox`: exact names such as `GITHUB_TOKEN`, `GH_TOKEN`, `NPM_TOKEN`, `PYPI_TOKEN`, `AWS_*`, `AZURE_CLIENT_SECRET`, `OPENAI_API_KEY`, `HF_TOKEN`, `SSH_AUTH_SOCK`, `KUBECONFIG`, `NETRC`, and any variable matching sensitive patterns (`TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `API_KEY`, `PRIVATE_KEY`, `ACCESS_KEY`, `AUTH`, `SESSION_TOKEN`).
 
-### 3. Sandbox Mode
+### 3. Sandbox Mode and Execution Isolation Policy
 
 `--sandbox` or `"sandbox": true`:
 
@@ -1023,11 +1114,17 @@ Builder and Reviewer commands **always** run with credential-like variables remo
 - Shell redirection, pipes, command substitution, background `&`, `;`, and newlines are rejected; sensitive environment assignments are refused.
 - `HOME`/`USERPROFILE`, `TMP`/`TEMP`, XDG and package caches are isolated under `workspace/.sandbox/<name>/`.
 
-> **Sandbox mode is defense-in-depth, not a container or VM.** Commands still run as the current OS user and network is not blocked. Use `--container-sandbox` or a dedicated low-privilege account/VM for adversarial repositories.
+`[security] execution_policy` (or `--security-policy default|require-sandbox|strict`):
+
+- `default` keeps legacy host execution for repositories without sandbox/container flags, with a warning and `legacy_host_execution: true` recorded in reports.
+- `require-sandbox` (alias `--require-sandbox`) fails closed unless the hardened container sandbox is active. Host execution requires explicit `--acknowledge-legacy-host` / `[security] legacy_host_acknowledged = true` and is warned and recorded. Host-sandbox-only mode is not sufficient.
+- `strict` requires the container sandbox and never permits host execution.
+
+> **Sandbox mode is defense-in-depth, not a container or VM.** Commands still run as the current OS user and network is not blocked. Use `--container-sandbox` with `require-sandbox`/`strict` or a dedicated low-privilege account/VM for adversarial repositories.
 
 ### 4. Container Sandbox
 
-`--container-sandbox` (or Work Order `"container_sandbox": true`) runs verification/test commands in Docker or Podman (`--container-engine auto|docker|podman`, image default `python:3.12-slim`) with `--rm --network=none`, the repo bind-mounted read-write at `/work`, `--tmpfs /tmp`, `HOME=/tmp`, `TMPDIR=/tmp`, `CI=true`, and `--user uid:gid` on POSIX. The engine is resolved before any mutation, so a missing engine fails closed. The image must already contain the project toolchain; this is still not a VM.
+`--container-sandbox` (or Work Order `"container_sandbox": true`) runs verification/test commands in Docker or Podman (`--container-engine auto|docker|podman`, image default `python:3.12-slim`) with `--rm --network=none`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--read-only`, `--pids-limit=256`, `--memory=2g`, `--cpus=2`, `--pull=never`, the repo bind-mounted read-write at `/work`, `--tmpfs /tmp`, `HOME=/tmp`, `TMPDIR=/tmp`, `CI=true`, and `--user uid:gid` on POSIX. The same command allowlist as host-sandbox mode is enforced before any command runs. The engine is resolved before any mutation, so a missing engine fails closed. The image must already exist locally and contain the project toolchain; the container still shares the host kernel and is not a VM.
 
 ### 5. Git Hook Isolation
 
@@ -1035,7 +1132,7 @@ All Builder, Reviewer, and Publisher Git invocations pass a private empty `core.
 
 ### 6. Builder Rollback and Fail-Closed Verification
 
-Verification failure aborts before commit and rolls back new/untracked files and tracked modifications (report status `failed` or `failed_verification`, exit `1`). Commits happen only after verification passes; the full patch and build report are emitted.
+Verification failure aborts before commit. Rollback restores tracked modifications (`git reset --hard HEAD`) and removes newly created files declared by the Work Order; **other untracked files created by commands are not deleted** and are listed in `untracked_after_rollback` (report status `failed` or `failed_verification`, exit `1`). Commits happen only after verification passes; the full patch and build report are emitted. Reviewer and Publisher reports list `untracked_files`; Publisher warns about them but never pushes them.
 
 ### 7. Reviewer Gate
 
@@ -1047,9 +1144,9 @@ The Orchestrator enforces the validated state machine (`running` → `awaiting_h
 
 ### 9. Publisher Gates (All Must Pass)
 
-1. `--approved` is passed.
-2. If trust anchor(s) are configured (`--workorder-pubkey` / `--workorder-ed25519-pubkey`, their env vars, or policy `require_signed_workorders`), the Work Order carries valid ML-DSA (and Ed25519 for v2) signature(s) from trusted key(s) over the current Work Order and `from` templates.
-3. Pipeline status is `awaiting_human_approval` (or `published`, which returns `already_published`).
+1. Approval is satisfied: in `legacy` mode `--approved` is passed (deprecated warning); in `governed`/`governed-strict` mode `--approved` is ignored and a verified signed review attestation plus signed human approval attestation and verified ledger are required (`governed-strict` also rejects reference signatures and requires a signed checkpoint).
+2. The PQC Work Order signature policy is satisfied: when trust anchor(s) are configured (`--workorder-pubkey` / `--workorder-ed25519-pubkey`, their env vars, policy `require_signed_workorders`/`require_verified_signatures`, or the `strict` profile), the Work Order carries valid ML-DSA (and Ed25519 for v2) signature(s) from trusted key(s) over the current Work Order and `from` templates; unverified signatures require explicit `allow_unverified_signatures` acknowledgment.
+3. Pipeline status is `awaiting_human_approval` (or `published`, which returns `already_published`). Pipeline and review gate files are parsed with bounded strict JSON reads and fail closed if missing, malformed, oversized, or deeply nested.
 4. Review verdict is `APPROVE` with `blocking_count == 0`, and the review report is **commit-bound**: `head_commit` equals current `HEAD`, `base_commit` equals the local base, and `workorder_sha256` matches the current Work Order digest. Missing binding, changed code, edited Work Order, or a rebase invalidates approval.
 5. Working tree is clean, on the Work Order branch, and the branch has commits ahead of base.
 6. After `git fetch origin <base>`, the upstream base has not advanced. If it advanced and `--auto-rebase` is passed, the branch is rebased and publication aborts with a stale-approval error — re-run `review`, then `publish --approved` again (an unreviewed revision is never pushed).
@@ -1058,11 +1155,15 @@ The Orchestrator enforces the validated state machine (`running` → `awaiting_h
 9. An existing fork is confirmed to be an actual fork of the target upstream before pushing.
 10. All build/review/publication reports and optional notifications are emitted.
 
-### 10. Signed Work Orders and PQC Boundaries
+### 10. Signed Work Orders, Plugins, and PQC Boundaries
 
-Work Order signature enforcement is opt-in via trust anchor or `[pqc]` policy; missing, tampered, wrong-key, wrong-scheme, or downgraded signatures fail closed before mutation/push. Without a trust anchor, signed Work Orders are accepted and reported as `unverified`. PQC scan/plan artifacts and generated Work Orders are advisory drafts and **never bypass** Builder, Reviewer, or human approval gates.
+Work Order signature enforcement is opt-in via trust anchor or `[pqc]` policy; missing, tampered, wrong-key, wrong-scheme, or downgraded signatures fail closed before mutation/push. Without a trust anchor, signed Work Orders are accepted and reported as `unverified` (or rejected when `require_verified_signatures`/`strict` is active unless explicitly acknowledged). Third-party reviewer/scanner plugins are **disabled by default** and require explicit opt-in plus a non-empty allowlist (optional `name==version`); loaded plugins are recorded in reports. PQC scan/plan artifacts and generated Work Orders are advisory drafts and **never bypass** Builder, Reviewer, or human approval gates.
 
-### 11. Focus Mode
+### 11. Bounded Artifacts, Root Resolution, and Memory Lock
+
+JSON artifact reads are bounded by size (`MAX_JSON_BYTES`, 16 MiB) and nesting depth (64); strict gate reads fail closed. Workspace/memory root resolution honors `CLOUD_CIVILIZATION_HOME`, then a detected source checkout, then `~/.cloud-civilization` — never an implicit current-working-directory fallback. Collective memory writes hold a cross-process lock file (`memory/.memory.lock`) with timeout and stale-lock recovery; lessons remain unverified inputs.
+
+### 12. Focus Mode
 
 `focus <target>` persists one repository in `workspace/focus.json` so `loop` skips Scout and processes it every sweep. `loop --only <target>` is a one-sweep override; `loop --no-focus` ignores saved focus. Focus bypasses normal discovery filters (archived/size/known-repo and `--max-targets`) but **never bypasses any approval gate**.
 
@@ -1080,9 +1181,11 @@ Set `CLOUD_CIVILIZATION_NOTIFY_WEBHOOK` for a JSON POST, and/or `CLOUD_CIVILIZAT
 --container-sandbox                    # also "container_sandbox": true in the Work Order
 --container-engine auto|docker|podman  # or CLOUD_CIVILIZATION_CONTAINER_ENGINE
 --container-image python:3.12-slim     # or "container_image" in the Work Order
+--security-policy default|require-sandbox|strict  # or --require-sandbox
+--acknowledge-legacy-host              # explicit ack for host execution under require-sandbox
 ```
 
-Available on `build`, `review`, `orchestrate`, and `resume`/`retry`.
+Available on `build`, `review`, `orchestrate`, and `resume`/`retry` (the policy flags are common flags on all commands and are forwarded by the Orchestrator).
 
 ---
 
@@ -1111,7 +1214,7 @@ To simulate dependency-free CI locally, use a clean virtual environment with onl
 
 The default test job stays dependency-free by design. `tests/test_pqc_acvp.py` + `tests/vectors/acvp_kat.json` are regression checks over an expanded NIST FIPS 203/204 KAT subset (not full ACVP/CAVP validation), and `tests/test_pqc_edges.py` adds locally generated Wycheproof-style edge cases. `oqs` is not installed in CI; its adapter is covered with a fake module in tests.
 
-Additional workflows: `codeql.yml` (CodeQL security-and-quality analysis), `scorecard.yml` (OpenSSF Scorecard with SARIF upload), and `security-audit.yml` (scheduled `pip-audit` over optional/dev dependencies). All third-party Actions are pinned to commit SHAs, and `dependabot.yml` keeps Actions and Python development dependencies updated. Release artifacts include a CycloneDX SBOM.
+Additional workflows: `codeql.yml` (CodeQL security-and-quality analysis), `scorecard.yml` (OpenSSF Scorecard with SARIF upload), and `security-audit.yml` (scheduled `pip-audit` over optional/dev dependencies). All third-party Actions are pinned to commit SHAs, Python tooling in CI/release/audit/action/example workflows is pinned to exact versions (`pip==26.3.1`, `pytest==9.2.0`, `ruff==0.17.8`, `coverage==7.16.2`, `build==1.6.1`, `twine==7.0.0`, `pip-audit==2.10.1`, `setuptools==80.9.0` in `pyproject.toml`), and `dependabot.yml` keeps Actions and Python development dependencies updated. Hashed constraint/lock files are not in place yet. Release artifacts include a CycloneDX SBOM.
 
 ### Release Workflow
 
@@ -1131,7 +1234,12 @@ The `Release` workflow runs on `v*` tag pushes or manual `workflow_dispatch` wit
 | :--- | :--- |
 | **Reviewer** | Static heuristic scanner plus configured test commands. Not a proof of correctness or security; human PR review remains essential. |
 | **Sandbox** | Defense-in-depth, NOT a container or VM. Commands run as the current OS user and network is not blocked. Buggy or malicious build scripts can still modify accessible files. Use `--container-sandbox` or a dedicated low-privilege account/VM for adversarial repositories. |
-| **Container Sandbox** | Still not a VM. Runs with `--network=none`, isolated `HOME` and `/tmp`, but repo is bind-mounted read-write at `/work`. Image must include the toolchain. `--user` only on POSIX. All commands share the container network namespace. Engine must be installed or runs fail closed. |
+| **Container Sandbox** | Still not a VM. Runs with `--network=none`, `--cap-drop=ALL`, `no-new-privileges`, `--read-only` root, resource limits, `--pull=never`, isolated `HOME` and `/tmp`, and the same command allowlist as host sandbox, but the repo is bind-mounted read-write at `/work` and containers share the host kernel. Image must already be local and include the toolchain. `--user` only on POSIX. Engines that reject a hardening flag fail the run. Engine must be installed or runs fail closed. |
+| **Execution Isolation Policy** | `require-sandbox`/`strict` fail closed when the container sandbox cannot satisfy them; `default` still permits legacy host execution, warned and recorded. Host execution (even acknowledged) is inherently unsafe for untrusted repositories. |
+| **Rollback / Untracked Files** | Rollback restores tracked files and removes declared new files, but does not delete other untracked files created by commands; they are reported as `untracked_after_rollback`/`untracked_files` (never pushed). |
+| **Plugins** | Default off; loading requires explicit opt-in plus a non-empty allowlist (optional exact version pins). Allowlisted plugins still run in-process with user privileges — no sandbox, signature, or permission model yet. |
+| **Supply Chain** | Workflows/action pin Python tooling and the issue example to exact versions and Actions to commit SHAs, but hashed constraints/lock files are not yet used; Dependabot keeps pins updated. `action.yml` accepts only an exact release version. |
+| **Human Approval / Audit** | `governed`/`governed-strict` modes require signed, expiring, single-use review and human approval attestations recorded in a local hash-chained ledger; `legacy` mode still uses mutable `--approved`/pipeline/review files (use `governance migrate`). The ledger is local and tamper-evident only: signed external anchors can be exported and verified manually to detect truncation/rewrites, but there is no automatic anchoring, no blockchain, and no HSM/KMS; defender trust in the local filesystem remains necessary. See [`docs/TRUST_AND_AUDIT.md`](docs/TRUST_AND_AUDIT.md). |
 | **Architect Scan** | Heuristic (regex-based TODO/stub/empty-body detection); graph signals used only when `graphify` is available. |
 | **Repair Authorship** | The deterministic package does NOT author repairs. An agent or human must produce the Work Order; repair quality depends on that Work Order. |
 | **Test Auto-Detection** | Best-effort. Pass `--test-command` explicitly (Orchestrator forwards Work Order commands) for reliable verification. |
@@ -1142,7 +1250,7 @@ The `Release` workflow runs on `v*` tag pushes or manual `workflow_dispatch` wit
 | **PQC Signatures** | Work Order signature enforcement is opt-in via trust anchor or policy; without one, signatures are reported as `unverified`. Signing never bypasses Builder, Reviewer, or approval gates. |
 | **Optional Dependencies** | Native backend, differential, encrypted-key, and Ed25519 tests are skipped when optional extras are missing; the default CI job is deliberately dependency-free. |
 | **Focus Mode** | Pins `loop` to one repository at a time. Run separate workspaces (or use `--only` / `focus --clear`) to process multiple repositories. The focused target is reprocessed on every sweep by design. |
-| **Memory** | `memory/` in this repository is a snapshot from the reference deployment, not a hosted service or shared database. Use `CLOUD_CIVILIZATION_MEMORY_DIR` for a separate ledger. |
+| **Memory** | `memory/` in this repository is a snapshot from the reference deployment, not a hosted service or shared database. Use `CLOUD_CIVILIZATION_MEMORY_DIR` for a separate ledger. Writes are cross-process locked, but lessons remain unverified free-form text injected into context; provenance/status/quarantine arrive with memory v2 (Phase 3). |
 | **Auto-Rebase** | Updates the branch after a review report was produced; because approval is commit-bound, publication then requires a fresh `review` before publishing. |
 
 ---
@@ -1159,7 +1267,7 @@ No. The package is deterministic and has no runtime LLM dependency. An external 
 Offline commands (`demo`, `pqc`, `workorder lint`, `doccheck`, `config show`) work without GitHub. `scout`, GitHub-backed `analyze`/`loop`, `publish`, and `feedback` require the GitHub CLI (`gh`) and authentication. Builder/Reviewer/Orchestrator are Git-based and could be adapted to other forges.
 
 **Which Python versions and platforms are supported?**
-Python 3.10+; CI covers Ubuntu and Windows on Python 3.10 and 3.12. Pure-Python components work cross-platform; container `--user`, POSIX `0600` key permissions, and ACL/DPAPI hardening helpers are platform-specific or best-effort.
+Python 3.10+; the test matrix covers Ubuntu, Windows, and macOS on Python 3.10, 3.12, 3.13, and 3.14, with native-PQC jobs on Ubuntu and Windows (Python 3.12) and a Docker container-sandbox job on Ubuntu. Pure-Python components work cross-platform; container `--user`, POSIX `0600` key permissions, and ACL/DPAPI hardening helpers are platform-specific or best-effort.
 
 **Is the PQC reference implementation safe for production?**
 **No.** See [Limitations (Honest and Complete)](#limitations-honest-and-complete). Use audited libraries (liboqs, OpenSSL 3.5+, BoringSSL) or a vendor HSM/KMS with PQC support.
@@ -1168,7 +1276,13 @@ Python 3.10+; CI covers Ubuntu and Windows on Python 3.10 and 3.12. Pure-Python 
 Install the optional extras (`pip install "cloud-civilization[pqc,crypto]"` or `pip install -e ".[pqc,crypto]"`). Native backends (`pqcrypto`/`oqs`) enable faster PQC operations; `cryptography` enables AES-256-GCM envelopes, Ed25519 keys, and encrypted v2 key files. Encrypted key generation/loading reads `CLOUD_CIVILIZATION_KEY_PASSPHRASE`.
 
 **How do I enforce signed Work Orders?**
-Generate an ML-DSA key (and optionally an Ed25519 key for hybrid v2), sign with `pqc sign-workorder` or `pqc draft --sign-key [--ed25519-key]`, then pass `--workorder-pubkey` (and `--workorder-ed25519-pubkey`) or set the matching env vars on `build`, `orchestrate`, `resume`/`retry`, and `publish`. Alternatively set `[pqc] require_signed_workorders = true` in `.civilization.toml`.
+Generate an ML-DSA key (and optionally an Ed25519 key for hybrid v2), sign with `pqc sign-workorder` or `pqc draft --sign-key [--ed25519-key]`, then pass `--workorder-pubkey` (and `--workorder-ed25519-pubkey`) or set the matching env vars on `build`, `orchestrate`, `resume`/`retry`, and `publish`. Alternatively set `[pqc] require_signed_workorders = true` in `.civilization.toml`; use `profile = "strict"` (or `require_verified_signatures = true`) to also reject signed-but-unverified Work Orders unless `allow_unverified_signatures`/`--allow-unverified-signatures` is explicitly acknowledged.
+
+**How do I require container isolation for commands?**
+Set `[security] execution_policy = "require-sandbox"` or `"strict"` (or pass `--require-sandbox`/`--security-policy strict`), install Docker or Podman, and pull the image locally (the container runs with `--pull=never`). `require-sandbox` allows host execution only with explicit `--acknowledge-legacy-host`; `strict` never allows host execution.
+
+**Why weren't my third-party plugins loaded?**
+Plugins are disabled by default. Enable them explicitly with `--enable-plugins` / `[security] plugins_enabled = true` / `CLOUD_CIVILIZATION_ENABLE_PLUGINS=true` **and** provide a non-empty allowlist (`--plugin-allowlist NAME[==VERSION]`, `[security] plugin_allowlist`, or `CLOUD_CIVILIZATION_PLUGIN_ALLOWLIST`). Reports record loaded distribution/version/entry points and skipped plugins with reasons.
 
 **How do I gate PQC findings in CI?**
 Run `pqc scan <path> --sarif results.sarif --cbom cbom.json --fail-on high --json`; it exits `1` when findings meet or exceed the threshold while still writing the outputs.
@@ -1230,6 +1344,7 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) for detailed guidelines.
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Full state machine, component map, workspace artifacts, safety model, exit codes, extension points |
 | [`docs/PQC.md`](docs/PQC.md) | PQC guide: backends, policy, key files, addresses, signatures, envelopes, scanner, CBOM/SARIF, planner, signing, reference toolkit, production guidance, honest limitations |
 | [`docs/WORK_ORDER.md`](docs/WORK_ORDER.md) | Work Order schema, field reference, validation errors, execution semantics, signing, PR feedback loop |
+| [`docs/TRUST_AND_AUDIT.md`](docs/TRUST_AND_AUDIT.md) | Identity, roles, permissions, trust anchors, audit ledger, signed attestations, governance modes, threat limits |
 | [`docs/UPGRADE.md`](docs/UPGRADE.md) | Version upgrade guide and migration notes |
 | [`docs/COMPARISON.md`](docs/COMPARISON.md) | How Cloud Civilization compares with adjacent automation and PQC inventory tools |
 | [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) | Compatibility, deprecation, and PQC backend support policy |

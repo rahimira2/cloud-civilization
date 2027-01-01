@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rahimira2/cloud-civilization/blob/main/schema/policy_decision.schema.json",
+  "title": "Cloud Civilization contract: policy_decision",
+  "description": "Record of a deterministic policy evaluation and its outcome.",
+  "x-schema-version": "cloud-civilization/policy_decision/v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "id",
+    "policy_id",
+    "policy_version",
+    "subject_ids",
+    "decision",
+    "decided_at",
+    "actor_id",
+    "input_hash"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "cloud-civilization/policy_decision/v1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_.:-]{0,63}$"
+    },
+    "policy_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_.:-]{0,63}$"
+    },
+    "policy_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "subject_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1
+    },
+    "decision": {
+      "type": "string",
+      "enum": [
+        "allow",
+        "deny"
+      ]
+    },
+    "decided_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "actor_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_.:-]{0,63}$"
+    },
+    "input_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "rationale": {
+      "type": "string"
+    },
+    "signature": {
+      "type": "object",
+      "required": [
+        "scheme",
+        "key_fingerprint",
+        "signature_b64"
+      ],
+      "properties": {
+        "scheme": {
+          "type": "string",
+          "minLength": 1
+        },
+        "backend": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key_fingerprint": {
+          "type": "string",
+          "pattern": "^(?:sha3-256:)?[0-9a-f]{64}$"
+        },
+        "signature_b64": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+        },
+        "signed_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "non_production": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

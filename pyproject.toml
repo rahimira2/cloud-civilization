@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools==80.9.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -13,9 +13,9 @@ authors = [{ name = "rahimira2" }]
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6", "coverage>=7.4", "hypothesis>=6.98"]
-pqc = ["pqcrypto>=1.0"]
-crypto = ["cryptography>=41"]
+dev = ["pytest==9.2.0", "ruff==0.17.8", "coverage==7.16.2", "hypothesis==6.168.5"]
+pqc = ["pqcrypto==1.0.0"]
+crypto = ["cryptography>=41,<52"]
 completion = ["argcomplete>=3.0"]
 
 [project.scripts]
